@@ -128,7 +128,7 @@ func TestStartFullTCPGates(t *testing.T) {
 	h := runEngineProtected(t, e, true, p)
 	for _, dst := range []netip.AddrPort{
 		netip.AddrPortFrom(fakeDNSIP, 853),
-		netip.MustParseAddrPort("100.64.100.1:80"),
+		netip.MustParseAddrPort("198.18.0.1:80"),
 		netip.MustParseAddrPort("[fd00::1]:80"),
 		netip.MustParseAddrPort("8.8.8.8:443"),
 	} {

@@ -38,10 +38,12 @@ sealed interface TailscaleUiIntent {
     data class SetControlUrl(val url: String) : TailscaleUiIntent
     data class SelectExitNode(val nodeId: Long) : TailscaleUiIntent
     data object RefreshStatus : TailscaleUiIntent
+    data class VpnPermissionResult(val granted: Boolean) : TailscaleUiIntent
     data object Logout : TailscaleUiIntent
 }
 
 sealed interface TailscaleUiEffect {
+    data class RequestVpnPermission(val intent: android.content.Intent) : TailscaleUiEffect
     data class OpenBrowser(val url: String) : TailscaleUiEffect
     data class ShowSnackbar(val message: String) : TailscaleUiEffect
 }

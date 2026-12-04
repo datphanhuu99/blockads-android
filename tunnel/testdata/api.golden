@@ -63,6 +63,7 @@ type Engine struct
 	method Engine.ClearQuanXConfig()
 	method Engine.ClearRulesetConfig()
 	method Engine.ConfigureTailscale(stateJSON string, controlURL string, authKey string) string
+	method Engine.ConfigureTailscaleDirectory(path string)
 	method Engine.DialProxy(targetIP net.IP, targetPort int) (net.Conn, bool, error)
 	method Engine.GetActiveProxyProtocol() string
 	method Engine.GetActiveProxyServerAddress() string
@@ -80,6 +81,7 @@ type Engine struct
 	method Engine.IsConnLogEnabled() bool
 	method Engine.IsDoHBlockingEnabled() bool
 	method Engine.IsDomainBlocked(host string) bool
+	method Engine.IsFilteringEnabled() bool
 	method Engine.IsMitmActive() bool
 	method Engine.IsRunning() bool
 	method Engine.IsTailscaleActive() bool
@@ -106,6 +108,7 @@ type Engine struct
 	method Engine.SetExtraPassthroughSuffixes(content string)
 	method Engine.SetExtraPassthroughSuffixesFromFd(fd int, offset int64, length int64) error
 	method Engine.SetFilterHttp3(enabled bool)
+	method Engine.SetFilteringEnabled(enabled bool)
 	method Engine.SetFirewallChecker(checker FirewallChecker)
 	method Engine.SetGeoIPDatabaseBytes(data []byte) error
 	method Engine.SetGeoIPDatabaseFromFd(fd int, offset int64, length int64) error
@@ -126,6 +129,7 @@ type Engine struct
 	method Engine.SetShadowsocksConfig(configJSON string) error
 	method Engine.SetSplitDNSZones(zones string)
 	method Engine.SetTailscaleExitNode(nodeID int64)
+	method Engine.SetTailscaleSocketProtector(protector SocketProtector)
 	method Engine.SetTries(adTriePathsCsv string, secTriePathsCsv string, adBloomPathsCsv string, secBloomPathsCsv string)
 	method Engine.SetUIDResolver(r UIDResolver)
 	method Engine.SetUseTcpStack(enabled bool)
@@ -135,12 +139,13 @@ type Engine struct
 	method Engine.StartStackMitm(certDir string) string
 	method Engine.StartStandalone(port int) error
 	method Engine.StartTailscaleAuth(hostname string) string
-	method Engine.StartTailscaleSession(hostname string) error
+	method Engine.StartTailscaleSession(hostname string) (err error)
 	method Engine.Stop()
 	method Engine.StopStackMitm()
 	method Engine.StopTailscale()
 	method Engine.TestProxyDelay(protocol string, configJSON string, timeoutMs int) (int64, error)
 	method Engine.TestWireGuardDelay(configJSON string, timeoutMs int) (int64, error)
+	method Engine.UpdateTailscaleInterfaces(description string, defaultRoute string) (err error)
 type FirewallChecker interface
 	method FirewallChecker.ShouldBlock(appName string) bool
 type GeoIPDatabase = internal/geoip.Database

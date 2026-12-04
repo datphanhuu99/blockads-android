@@ -3,413 +3,415 @@ package tailscale
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/fnv"
 	"net"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/miekg/dns"
+	"tailscale.com/envknob"
+	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
+
+	"tailscale.com/logtail"
+	"tailscale.com/tsnet"
 )
 
-func logf(format string, args ...interface{}) {
-	fmt.Fprintf(os.Stderr, "[BlockAds/Go] "+format+"\n", args...)
-}
+func logf(format string, args ...interface{}) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
 
-// Status represents the current state of the Tailscale connection.
-type Status struct {
-	State         string      `json:"state"` // "DISCONNECTED", "AUTHENTICATING", "NEEDS_AUTH", "CONNECTED", "ERROR"
-	AuthURL       string      `json:"auth_url,omitempty"`
-	Error         string      `json:"error,omitempty"`
-	SelfNode      *Node       `json:"self_node,omitempty"`
-	TailscaleIPs  []string    `json:"tailscale_ips,omitempty"`
-	MagicDNSName  string      `json:"magic_dns_name,omitempty"`
-	Peers         []PeerInfo  `json:"peers,omitempty"`
-	ExitNodes     []ExitNode  `json:"exit_nodes,omitempty"`
-	ActiveExitID  int64       `json:"active_exit_id,omitempty"`
-}
-
-// PeerInfo is a summary of a peer device for the UI.
 type PeerInfo struct {
-	ID        int64    `json:"id"`
-	Name      string   `json:"name"`
-	IPs       []string `json:"ips"`
-	OS        string   `json:"os,omitempty"`
-	Online    bool     `json:"online"`
-	LastSeen  int64    `json:"last_seen,omitempty"`
-	IsExit    bool     `json:"is_exit_node"`
+	ID     int64    `json:"id"`
+	Name   string   `json:"name"`
+	IPs    []string `json:"ips"`
+	OS     string   `json:"os,omitempty"`
+	Online bool     `json:"online"`
+	IsExit bool     `json:"is_exit_node"`
+}
+type Status struct {
+	State        string     `json:"state"`
+	AuthURL      string     `json:"auth_url,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	TailscaleIPs []string   `json:"tailscale_ips,omitempty"`
+	MagicDNSName string     `json:"magic_dns_name,omitempty"`
+	Peers        []PeerInfo `json:"peers,omitempty"`
+	ActiveExitID int64      `json:"active_exit_id,omitempty"`
 }
 
-// ExitNode represents a peer capable of acting as an Internet exit node.
-type ExitNode struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-	IP   string `json:"ip"`
+// Only one embedded engine may own the process-wide Android socket hook.
+var socketOwner struct {
+	sync.Mutex
+	manager *Manager
 }
 
-// Manager coordinates the Tailscale identity, control session, peer list, and MagicDNS table.
 type Manager struct {
-	mu           sync.RWMutex
-	state        *State
-	protectFn    func(fd int) bool
-	client       *ControlClient
-	cancelMap    context.CancelFunc
-	status       Status
-
-	peersByID    map[int64]*Node
-	dnsRecords   map[string]net.IP // lowercase fqdn -> IP
-	activeExitID int64
+	lifecycle sync.Mutex
+	dnsSuffix string
+	mu        sync.RWMutex
+	state     *State
+	protectFn func(int) bool
+	server    *tsnet.Server
+	store     persistentStore
+	status    Status
+	routes    []netip.Prefix
+	dir       string
+	cancel    context.CancelFunc
+	stopped   bool
 }
 
-// NewManager creates a Tailscale Manager.
-func NewManager(state *State, protectFn func(fd int) bool) *Manager {
-	return &Manager{
-		state:      state,
-		protectFn:  protectFn,
-		peersByID:  make(map[int64]*Node),
-		dnsRecords: make(map[string]net.IP),
-		status: Status{
-			State: "DISCONNECTED",
-		},
-	}
-}
-
-// StartAuth begins registration. If interactive login is required, AuthURL is returned.
-func (m *Manager) StartAuth(authKey, controlURL, hostname string) (string, error) {
-	m.mu.Lock()
-	if controlURL != "" {
-		m.state.ControlURL = controlURL
-	}
-	if authKey != "" {
-		m.state.AuthKey = authKey
-	}
-	m.status.State = "AUTHENTICATING"
-	m.status.Error = ""
-	m.status.AuthURL = ""
-	m.client = NewControlClient(m.state, m.protectFn)
-	client := m.client
-	m.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	authURL, authorized, err := client.Register(ctx, hostname, "")
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err != nil {
-		m.status.State = "ERROR"
-		m.status.Error = err.Error()
-		return "", err
-	}
-
-	if authorized {
-		m.status.State = "CONNECTED"
-		m.status.AuthURL = ""
-		go func() { _ = m.StartSession(hostname) }()
-		return "", nil
-	}
-
-	if authURL != "" {
-		m.status.State = "NEEDS_AUTH"
-		m.status.AuthURL = authURL
-		go m.followupAuth(authURL, hostname)
-		return authURL, nil
-	}
-
-	m.status.State = "CONNECTED"
-	return "", nil
-}
-
-func (m *Manager) followupAuth(authURL, hostname string) {
-	for i := 0; i < 60; i++ {
-		m.mu.RLock()
-		client := m.client
-		stopped := m.status.State != "NEEDS_AUTH"
-		m.mu.RUnlock()
-		if client == nil || stopped {
-			return
+func NewManager(state *State, protectFn func(int) bool) *Manager {
+	m := &Manager{state: state, protectFn: protectFn, status: Status{State: "DISCONNECTED"}}
+	for _, raw := range state.AcceptedRoutes {
+		if r, err := netip.ParsePrefix(raw); err == nil && r.Bits() > 0 {
+			m.routes = append(m.routes, r)
 		}
+	}
+	m.dnsSuffix = state.MagicDNSSuffix
+	if state.OfficialState != nil {
+		m.store.LoadFromMap(state.OfficialState)
+	}
+	return m
+}
+func (m *Manager) SetDirectory(dir string)        { m.mu.Lock(); defer m.mu.Unlock(); m.dir = dir }
+func (m *Manager) SetProtectFn(fn func(int) bool) { m.mu.Lock(); defer m.mu.Unlock(); m.protectFn = fn }
 
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		_, authorized, err := client.Register(ctx, hostname, authURL)
-		cancel()
-
-		if authorized {
-			m.mu.Lock()
-			m.status.State = "CONNECTED"
-			m.status.AuthURL = ""
-			m.mu.Unlock()
-			_ = m.StartSession(hostname)
-			return
+func (m *Manager) StartSession(hostname string) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = fmt.Errorf("session startup panic: %v", value)
 		}
-
 		if err != nil {
-			time.Sleep(3 * time.Second)
+			m.setError(err)
 		}
-	}
-}
-
-// SetProtectFn updates the socket protection callback.
-func (m *Manager) SetProtectFn(fn func(fd int) bool) {
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.protectFn = fn
-	if m.client != nil {
-		m.client.SetProtectFn(fn)
+	if m.stopped {
+		return errors.New("Tailscale manager stopped")
 	}
-}
+	if m.server != nil {
+		return nil
+	}
+	if m.protectFn == nil {
+		return errors.New("Tailscale requires VPN socket protection")
+	}
+	dir := m.dir
+	if dir == "" || !filepath.IsAbs(dir) {
+		return errors.New("Tailscale requires an absolute app-private directory")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if err := prepareRuntimeDirectory(dir); err != nil {
+		return err
+	}
 
-// StartSession connects to /machine/map and streams network updates.
-func (m *Manager) StartSession(hostname string) error {
-	m.mu.Lock()
-	if m.cancelMap != nil {
-		m.cancelMap()
-		m.cancelMap = nil
+	socketOwner.Lock()
+	if socketOwner.manager != nil && socketOwner.manager != m {
+		socketOwner.Unlock()
+		return errors.New("another Tailscale engine is active")
 	}
-	if m.client == nil {
-		m.client = NewControlClient(m.state, m.protectFn)
-	} else if m.protectFn != nil {
-		m.client.SetProtectFn(m.protectFn)
-	}
-	if m.status.State != "CONNECTED" {
-		m.status.State = "CONNECTING"
-	}
-	client := m.client
+	socketOwner.manager = m
+	socketOwner.Unlock()
+	installSocketProtection(func(fd int) (err error) {
+		defer func() {
+			if v := recover(); v != nil {
+				err = fmt.Errorf("socket protection panic: %v", v)
+				m.ReportError(err)
+			}
+		}()
+		socketOwner.Lock()
+		owner := socketOwner.manager
+		socketOwner.Unlock()
+		if owner == nil {
+			return errors.New("Tailscale socket owner stopped")
+		}
+		owner.mu.RLock()
+		fn := owner.protectFn
+		owner.mu.RUnlock()
+		if fn == nil || !fn(fd) {
+			return errors.New("VpnService.protect failed")
+		}
+		return nil
+	})
+	envknob.SetNoLogsNoSupport()
+	logtail.Disable()
+	s := &tsnet.Server{Dir: dir, Store: &m.store, Hostname: hostname, ControlURL: m.state.ControlURL, AuthKey: m.state.AuthKey, UserLogf: safeLogf, Logf: safeLogf}
+	m.state.AuthKey = ""
+	m.server = s
+	m.status.State = "CONNECTING"
 	ctx, cancel := context.WithCancel(context.Background())
-	m.cancelMap = cancel
-	m.mu.Unlock()
-
-	updateChan := make(chan *MapResponse, 16)
-	go func() {
-		for update := range updateChan {
-			m.handleMapResponse(update)
-		}
-	}()
-
-	go func() {
-		defer cancel()
-		defer close(updateChan)
-		backoff := 2 * time.Second
-		for {
-			if ctx.Err() != nil {
-				return
-			}
-			startedAt := time.Now()
-			err := client.StartMapSession(ctx, hostname, updateChan)
-			if ctx.Err() != nil {
-				return
-			}
-			if time.Since(startedAt) > 15*time.Second {
-				backoff = 2 * time.Second
-			}
-			if err != nil {
-				logf("[Tailscale] map session error (reconnecting in %v): %v", backoff, err)
-				m.mu.Lock()
-				if m.status.SelfNode == nil {
-					m.status.State = "CONNECTING"
-				}
-				m.status.Error = err.Error()
-				m.mu.Unlock()
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			if backoff < 15*time.Second {
-				backoff += 2 * time.Second
-			}
-		}
-	}()
-
+	m.cancel = cancel
+	go m.run(ctx, s)
 	return nil
 }
-
-func (m *Manager) handleMapResponse(resp *MapResponse) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if resp.Node != nil {
-		logf("[Tailscale] map response received: self IP=%v, name=%s", resp.Node.Addresses, resp.Node.Name)
-		m.status.SelfNode = resp.Node
-		var ips []string
-		for _, addr := range resp.Node.Addresses {
-			ip, _, err := net.ParseCIDR(addr)
-			if err == nil {
-				ips = append(ips, ip.String())
-			}
+func (m *Manager) run(ctx context.Context, s *tsnet.Server) {
+	defer m.Recover("session/status polling")
+	startErr := func() error {
+		m.lifecycle.Lock()
+		defer m.lifecycle.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		m.status.TailscaleIPs = ips
-		m.status.MagicDNSName = resp.Node.Name
-		m.status.State = "CONNECTED"
-		m.status.AuthURL = ""
-		m.status.Error = ""
-	}
-
-	if resp.Node == nil && len(resp.Peers) == 0 && len(resp.PeersChanged) == 0 && len(resp.PeersRemoved) == 0 {
+		return s.Start()
+	}()
+	if startErr != nil {
+		m.setError(startErr)
 		return
 	}
-
-	// Update peers
-	if len(resp.Peers) > 0 {
-		m.peersByID = make(map[int64]*Node)
-		for _, p := range resp.Peers {
-			m.peersByID[p.ID] = p
+	lc, err := s.LocalClient()
+	if err != nil {
+		m.setError(err)
+		return
+	}
+	_, err = lc.EditPrefs(ctx, &ipn.MaskedPrefs{Prefs: ipn.Prefs{RouteAll: true, CorpDNS: false}, RouteAllSet: true, CorpDNSSet: true})
+	if err != nil {
+		m.setError(err)
+		return
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		st, err := lc.Status(ctx)
+		if err == nil {
+			m.updateStatus(st)
+		} else if ctx.Err() == nil {
+			m.setError(err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
-	for _, p := range resp.PeersChanged {
-		m.peersByID[p.ID] = p
-	}
-	for _, id := range resp.PeersRemoved {
-		delete(m.peersByID, id)
-	}
-
-	// Rebuild MagicDNS table
-	m.dnsRecords = make(map[string]net.IP)
-	var peerSummaries []PeerInfo
-	var exitNodes []ExitNode
-
-	for _, p := range m.peersByID {
-		var pIPs []string
-		var firstV4 net.IP
-		for _, addr := range p.Addresses {
-			ip, _, err := net.ParseCIDR(addr)
-			if err == nil {
-				pIPs = append(pIPs, ip.String())
-				if ip.To4() != nil && firstV4 == nil {
-					firstV4 = ip
-				}
-			}
-		}
-
-		isExit := false
-		for _, allowed := range p.AllowedIPs {
-			if allowed == "0.0.0.0/0" || allowed == "::/0" {
-				isExit = true
-				break
-			}
-		}
-
-		online := false
-		if p.Online != nil {
-			online = *p.Online
-		}
-
-		var lastSeen int64
-		if p.LastSeen != nil {
-			lastSeen = p.LastSeen.Unix()
-		}
-
-		cleanName := strings.TrimSuffix(p.Name, ".")
-		if firstV4 != nil {
-			m.dnsRecords[strings.ToLower(cleanName)] = firstV4
-			parts := strings.Split(cleanName, ".")
-			if len(parts) > 0 {
-				m.dnsRecords[strings.ToLower(parts[0])] = firstV4
-			}
-		}
-
-		osName := ""
-		if p.Hostinfo != nil {
-			osName = p.Hostinfo.OS
-		}
-
-		peerSummaries = append(peerSummaries, PeerInfo{
-			ID:       p.ID,
-			Name:     cleanName,
-			IPs:      pIPs,
-			OS:       osName,
-			Online:   online,
-			LastSeen: lastSeen,
-			IsExit:   isExit,
-		})
-
-		if isExit && firstV4 != nil {
-			exitNodes = append(exitNodes, ExitNode{
-				ID:   p.ID,
-				Name: cleanName,
-				IP:   firstV4.String(),
-			})
-		}
-	}
-
-	m.status.Peers = peerSummaries
-	m.status.ExitNodes = exitNodes
 }
-
-// ResolveMagicDNS resolves a hostname (e.g. "nas" or "nas.tailxxxx.ts.net") from the MagicDNS table.
-func (m *Manager) ResolveMagicDNS(name string) net.IP {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	clean := strings.ToLower(strings.TrimSuffix(name, "."))
-	return m.dnsRecords[clean]
-}
-
-// MatchPeer checks if an IP belongs to any known Tailscale peer using Longest Prefix Match.
-func (m *Manager) MatchPeer(ip net.IP) *Node {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	var bestPeer *Node
-	bestMaskLen := -1
-
-	for _, p := range m.peersByID {
-		for _, allowed := range p.AllowedIPs {
-			_, cidr, err := net.ParseCIDR(allowed)
-			if err == nil && cidr.Contains(ip) {
-				ones, _ := cidr.Mask.Size()
-				if ones > bestMaskLen {
-					bestMaskLen = ones
-					bestPeer = p
-				}
-			}
-		}
-	}
-	return bestPeer
-}
-
-// SetExitNode selects an exit node by its ID (0 to disable).
-func (m *Manager) SetExitNode(id int64) {
+func (m *Manager) setError(err error) {
+	safeLogf("Tailscale failure: %v", err)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.activeExitID = id
-	m.status.ActiveExitID = id
+	if !m.stopped {
+		m.status = Status{State: "ERROR", Error: redact(err.Error())}
+	}
 }
+func (m *Manager) StartAuth(_, _, hostname string) (string, error) {
+	if err := m.StartSession(hostname); err != nil {
+		return "", err
+	}
+	// tsnet automatically starts interactive login for an unauthenticated node.
+	for i := 0; i < 100; i++ {
+		m.mu.RLock()
+		st := m.status
+		m.mu.RUnlock()
+		if st.AuthURL != "" || st.State == "CONNECTED" {
+			return st.AuthURL, nil
+		}
+		if st.State == "ERROR" {
+			return "", errors.New(st.Error)
+		}
+		if st.State == "DISCONNECTED" {
+			return "", errors.New("Tailscale stopped")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return "", nil
+}
+func (m *Manager) updateStatus(st *ipnstate.Status) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return
+	}
+	state := "CONNECTING"
+	switch st.BackendState {
+	case "Running":
+		state = "CONNECTED"
+	case "NeedsLogin":
+		state = "NEEDS_AUTH"
+	case "Stopped":
+		state = "DISCONNECTED"
+	case "NeedsMachineAuth":
+		state = "AUTHENTICATING"
+	}
+	status := Status{State: state, AuthURL: st.AuthURL}
+	for _, ip := range st.TailscaleIPs {
+		status.TailscaleIPs = append(status.TailscaleIPs, ip.String())
+	}
+	if st.Self != nil {
+		status.MagicDNSName = st.Self.DNSName
+	}
+	var routes []netip.Prefix
+	for _, p := range st.Peer {
+		peer := PeerInfo{ID: peerID(string(p.ID)), Name: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, Online: p.Online}
+		for _, ip := range p.TailscaleIPs {
+			peer.IPs = append(peer.IPs, ip.String())
+		}
+		if p.PrimaryRoutes != nil {
+			for _, r := range p.PrimaryRoutes.All() {
+				if r.Bits() > 0 {
+					routes = append(routes, r)
+				}
+			}
+		}
+		status.Peers = append(status.Peers, peer)
+	}
+	if st.BackendState == "Running" {
+		m.routes = routes
 
-// GetStateJSON returns the serialized cryptographic state.
-func (m *Manager) GetStateJSON() string {
+	}
+	if st.MagicDNSSuffix != "" {
+		m.dnsSuffix = st.MagicDNSSuffix
+	}
+	if st.CurrentTailnet != nil && st.CurrentTailnet.MagicDNSSuffix != "" {
+		m.dnsSuffix = st.CurrentTailnet.MagicDNSSuffix
+	}
+	m.status = status
+}
+func (m *Manager) MatchIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if netip.MustParsePrefix("100.64.0.0/10").Contains(addr) || netip.MustParsePrefix("fd7a:115c:a1e0::/48").Contains(addr) {
+		return true
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.state == nil {
-		return "{}"
+	for _, r := range m.routes {
+		if r.Bits() > 0 && r.Contains(addr) {
+			return true
+		}
 	}
-	return m.state.ToJSON()
+	return false
 }
-
-// GetStatusJSON returns the current status as a JSON string for the UI.
+func (m *Manager) HandlesDNS(name string) bool {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	m.mu.RLock()
+	suffix := strings.ToLower(strings.Trim(m.dnsSuffix, "."))
+	m.mu.RUnlock()
+	return name != "" && (!strings.Contains(name, ".") || name == "ts.net" || strings.HasSuffix(name, ".ts.net") || (suffix != "" && (name == suffix || strings.HasSuffix(name, "."+suffix))))
+}
+func (m *Manager) ResolveDNS(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
+	m.mu.RLock()
+	s := m.server
+	connected := m.status.State == "CONNECTED"
+	m.mu.RUnlock()
+	if s == nil || !connected {
+		return nil, errors.New("Tailscale is not connected")
+	}
+	if len(req.Question) != 1 {
+		return nil, errors.New("expected one DNS question")
+	}
+	lc, err := s.LocalClient()
+	if err != nil {
+		return nil, err
+	}
+	q := req.Question[0]
+	m.mu.RLock()
+	suffix := m.dnsSuffix
+	m.mu.RUnlock()
+	name := tailnetDNSName(q.Name, suffix)
+	if name == "" {
+		out := new(dns.Msg)
+		out.SetRcode(req, dns.RcodeNameError)
+		return out, nil
+	}
+	raw, _, err := lc.QueryDNS(ctx, name, dns.TypeToString[q.Qtype])
+	if err != nil {
+		return nil, err
+	}
+	out := new(dns.Msg)
+	if err = out.Unpack(raw); err != nil {
+		return nil, err
+	}
+	out.Id = req.Id
+	out.Question = req.Question
+	for _, rr := range out.Answer {
+		if strings.EqualFold(rr.Header().Name, name) {
+			rr.Header().Name = q.Name
+		}
+	}
+	return out, nil
+}
 func (m *Manager) GetStatusJSON() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
-	b, err := json.Marshal(m.status)
-	if err != nil {
-		return "{}"
-	}
+	b, _ := json.Marshal(m.status)
 	return string(b)
 }
-
-// Stop terminates the control session and disconnects.
+func (m *Manager) GetStateJSON() string {
+	raw, _ := m.store.ExportToJSON()
+	var state map[string][]byte
+	_ = json.Unmarshal(raw, &state)
+	m.mu.RLock()
+	control := m.state.ControlURL
+	suffix := m.dnsSuffix
+	routes := make([]string, 0, len(m.routes))
+	for _, r := range m.routes {
+		routes = append(routes, r.String())
+	}
+	m.mu.RUnlock()
+	b, _ := json.Marshal(struct {
+		ControlURL string            `json:"control_url"`
+		Store      map[string][]byte `json:"official_state"`
+		Routes     []string          `json:"accepted_routes,omitempty"`
+		Suffix     string            `json:"magic_dns_suffix,omitempty"`
+	}{control, state, routes, suffix})
+	return string(b)
+}
+func (m *Manager) SetExitNode(id int64) {
+	if id != 0 {
+		m.setError(errors.New("embedded exit nodes are not supported"))
+	}
+}
 func (m *Manager) Stop() {
 	m.mu.Lock()
-	if m.cancelMap != nil {
-		m.cancelMap()
-		m.cancelMap = nil
+	if m.stopped {
+		m.mu.Unlock()
+		return
 	}
-	if m.client != nil {
-		m.client.Close()
-		m.client = nil
+	m.stopped = true
+	if m.cancel != nil {
+		m.cancel()
 	}
-	m.status.State = "DISCONNECTED"
-	m.status.AuthURL = ""
+	s := m.server
+	m.status = Status{State: "DISCONNECTED"}
 	m.mu.Unlock()
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	if s != nil {
+		_ = s.Close()
+	}
+	socketOwner.Lock()
+	if socketOwner.manager == m {
+		socketOwner.manager = nil
+	}
+	socketOwner.Unlock()
+	// Leave the fail-closed hook installed so late shutdown sockets cannot escape.
+}
+
+func peerID(id string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(id))
+	return int64(h.Sum64() & ((1 << 63) - 1))
+}
+
+func tailnetDNSName(name, suffix string) string {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	suffix = strings.ToLower(strings.Trim(suffix, "."))
+	if suffix == "" {
+		return ""
+	}
+	if !strings.Contains(name, ".") {
+		return name + "." + suffix + "."
+	}
+	if name == suffix || strings.HasSuffix(name, "."+suffix) {
+		return name + "."
+	}
+	return ""
 }

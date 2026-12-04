@@ -253,7 +253,11 @@ fun HomeScreen(
                 }
             )
 
-            Spacer(modifier = Modifier.height(36.dp))
+            app.pwhs.blockads.ui.home.component.HomeFeatureSwitches(
+                onEnableAdBlocking = onRequestVpnPermission,
+                onDisableAdBlocking = { viewModel.stopVpn(context) }
+            )
+            Spacer(modifier = Modifier.height(24.dp))
             // Stats cards
             val totalChartData = remember(hourlyStats) {
                 MiniBarChartDefaults.createSparklineData(hourlyStats, isBlocked = false)

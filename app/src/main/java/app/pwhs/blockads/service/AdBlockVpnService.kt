@@ -7,8 +7,6 @@ import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import app.pwhs.blockads.data.dao.ConfigDao
 import app.pwhs.blockads.data.dao.DnsLogDao
 import app.pwhs.blockads.data.dao.FirewallRuleDao
@@ -29,19 +27,20 @@ import app.pwhs.blockads.utils.BatteryMonitor
 import app.pwhs.blockads.utils.VpnUtils
 import app.pwhs.blockads.utils.startOfDayMillis
 import app.pwhs.blockads.widget.AdBlockWidgetProvider
-import app.pwhs.blockads.worker.VpnResumeWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
-import java.util.concurrent.TimeUnit
 
 class AdBlockVpnService : VpnService() {
 
     companion object {
+        const val ACTION_SYNC_FEATURES = "app.pwhs.blockads.SYNC_FEATURES"
+        const val ACTION_TOGGLE_TAILSCALE = "app.pwhs.blockads.TOGGLE_TAILSCALE"
         const val ACTION_START = "app.pwhs.blockads.START_VPN"
         const val ACTION_STOP = "app.pwhs.blockads.STOP_VPN"
         const val ACTION_PAUSE_1H = "app.pwhs.blockads.PAUSE_VPN_1H"
@@ -109,6 +108,7 @@ class AdBlockVpnService : VpnService() {
     private lateinit var firewallRuleDao: FirewallRuleDao
     private lateinit var configDao: ConfigDao
     private lateinit var appNameResolver: AppNameResolver
+    private lateinit var features: app.pwhs.blockads.service.vpn.VpnFeatureController
     private lateinit var session: VpnSessionController
     private lateinit var geoIpManager: app.pwhs.blockads.data.geoip.GeoIpManager
 
@@ -175,6 +175,7 @@ class AdBlockVpnService : VpnService() {
             },
             onUpdateNotification = { updateNotification() },
             onLinkPropertiesChanged = { linkProperties ->
+                goTunnelAdapter.refreshTailscaleInterfaces()
                 updatePrivateDnsState(linkProperties)
                 serviceScope.launch {
                     engineCoordinator.handleLinkPropertiesChanged(goTunnelAdapter, linkProperties)
@@ -182,6 +183,7 @@ class AdBlockVpnService : VpnService() {
             },
             onPhysicalNetworkLostChanged = { lost -> session.onPhysicalNetworkLostChanged(lost) },
             onNetworkActiveChanged = { _ ->
+                goTunnelAdapter.refreshTailscaleInterfaces()
                 try {
                     // Always set underlying networks to null so Android OS dynamically uses the
                     // system default network (Wi-Fi, Cellular, etc.). Passing an explicit single-network
@@ -211,7 +213,18 @@ class AdBlockVpnService : VpnService() {
             nextMilestoneThreshold = notificationHelper::nextMilestoneThreshold,
             establishTunnel = tunnelBuilder::establish,
         )
+        features = app.pwhs.blockads.service.vpn.VpnFeatureController(
+            this, appPrefs, goTunnelAdapter, session, ::updateNotification,
+            capturesTailnet = { tunnelBuilder.capturesTailnet },
+            startTailscale = { engineCoordinator.startTailscale(goTunnelAdapter) { fd -> protect(fd) } }
+        )
         connectionSupervisor.initializeNetworkMonitor()
+        serviceScope.launch {
+            appPrefs.adBlockingEnabled.collect { enabled ->
+                goTunnelAdapter.setFilteringEnabled(enabled)
+                updateNotification()
+            }
+        }
 
         serviceScope.launch {
             appPrefs.recordDnsLogs.collect { enabled ->
@@ -271,30 +284,16 @@ class AdBlockVpnService : VpnService() {
         }
     }
 
-    private var isPaused = false
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val startedFromBoot = intent?.getBooleanExtra(EXTRA_STARTED_FROM_BOOT, false) ?: false
-        return when (intent?.action) {
-            ACTION_STOP -> { isPaused = false; session.stop(); START_NOT_STICKY }
-            ACTION_PAUSE_1H -> { pauseVpn(); START_NOT_STICKY }
-            ACTION_RESTART -> { isPaused = false; session.restart(); START_STICKY }
-            else -> { isPaused = false; session.start(startedFromBoot); START_STICKY }
+        // Foreground-service callers need a notification even when both features are disabled.
+        sessionHost.enterForeground()
+        serviceScope.launch {
+            val handled = features.handle(intent?.action, intent?.getBooleanExtra(EXTRA_STARTED_FROM_BOOT, false) == true)
+            if (!handled && !isRunning && !isConnecting && !isRestarting) {
+                session.stop(showStoppedNotification = false)
+            }
         }
-    }
-
-    private fun pauseVpn() {
-        Timber.d("Pausing VPN for 1 hour")
-        isPaused = true
-        WorkManager.getInstance(this).enqueueUniqueWork(
-            VpnResumeWorker.WORK_NAME,
-            androidx.work.ExistingWorkPolicy.REPLACE,
-            OneTimeWorkRequestBuilder<VpnResumeWorker>().setInitialDelay(1, TimeUnit.HOURS).build()
-        )
-        session.stop(
-            showStoppedNotification = false,
-            onStopped = { vpnNotificationManager.showPausedNotification() }
-        )
+        return START_STICKY
     }
 
     override fun onRevoke() {
@@ -322,7 +321,9 @@ class AdBlockVpnService : VpnService() {
             maxRetries = session.retryManager.getMaxRetries(),
             vpnStartTime = session.vpnStartTime,
             todayBlockedCount = session.todayBlockedCount,
-            isPhysicalNetworkLost = session.isPhysicalNetworkLost
+            isPhysicalNetworkLost = session.isPhysicalNetworkLost,
+            adBlockingEnabled = kotlinx.coroutines.runBlocking { appPrefs.adBlockingEnabled.first() },
+            tailscaleEnabled = kotlinx.coroutines.runBlocking { appPrefs.tailscale.isEnabledSnapshot() }
         )
     }
 

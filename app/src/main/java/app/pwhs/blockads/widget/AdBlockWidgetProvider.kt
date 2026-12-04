@@ -18,6 +18,9 @@ import app.pwhs.blockads.utils.startOfDayMillis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import app.pwhs.blockads.data.datastore.AppPreferences
 import org.koin.java.KoinJavaComponent.getKoin
 import timber.log.Timber
 
@@ -82,7 +85,8 @@ class AdBlockWidgetProvider : AppWidgetProvider() {
             minWidth >= EXPANDED_MIN_WIDTH_DP &&
                     minHeight >= EXPANDED_MIN_HEIGHT_DP
 
-        val isRunning = AdBlockVpnService.isRunning || RootProxyService.isRunning
+        val filtering = runBlocking { AppPreferences(context).adBlockingEnabled.first() }
+        val isRunning = (AdBlockVpnService.isRunning && filtering) || RootProxyService.isRunning
 
         if (isExpanded) {
             updateExpanded(context, appWidgetManager, appWidgetId, isRunning, statsUpdates)

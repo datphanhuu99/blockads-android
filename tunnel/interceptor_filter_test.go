@@ -12,7 +12,7 @@ func TestClassifyNonDNSPacket(t *testing.T) {
 	pktNull[0] = 0x45
 	binary.BigEndian.PutUint16(pktNull[2:4], 40)
 	pktNull[9] = 6 // TCP
-	copy(pktNull[12:16], net.ParseIP("100.64.100.2").To4())
+	copy(pktNull[12:16], net.ParseIP("198.18.0.2").To4())
 	copy(pktNull[16:20], net.IPv4zero.To4())
 	binary.BigEndian.PutUint16(pktNull[20:22], 54321)
 	binary.BigEndian.PutUint16(pktNull[22:24], 443)
@@ -26,7 +26,7 @@ func TestClassifyNonDNSPacket(t *testing.T) {
 	pktNullUDP[0] = 0x45
 	binary.BigEndian.PutUint16(pktNullUDP[2:4], 28)
 	pktNullUDP[9] = 17 // UDP
-	copy(pktNullUDP[12:16], net.ParseIP("100.64.100.2").To4())
+	copy(pktNullUDP[12:16], net.ParseIP("198.18.0.2").To4())
 	copy(pktNullUDP[16:20], net.IPv4zero.To4())
 	binary.BigEndian.PutUint16(pktNullUDP[20:22], 54321)
 	binary.BigEndian.PutUint16(pktNullUDP[22:24], 443)
@@ -40,7 +40,7 @@ func TestClassifyNonDNSPacket(t *testing.T) {
 	pktDoT[0] = 0x45
 	binary.BigEndian.PutUint16(pktDoT[2:4], 40)
 	pktDoT[9] = 6
-	copy(pktDoT[12:16], net.ParseIP("100.64.100.2").To4())
+	copy(pktDoT[12:16], net.ParseIP("198.18.0.2").To4())
 	copy(pktDoT[16:20], net.ParseIP("8.8.8.8").To4())
 	binary.BigEndian.PutUint16(pktDoT[20:22], 54321)
 	binary.BigEndian.PutUint16(pktDoT[22:24], 853)
@@ -49,13 +49,13 @@ func TestClassifyNonDNSPacket(t *testing.T) {
 		t.Errorf("TCP to port 853 = %v, want packetActionReset", got)
 	}
 
-	// 4. TCP to 100.64.100.1 on non-53 port should reset
+	// 4. TCP to 198.18.0.1 on non-53 port should reset
 	pktVirt := make([]byte, 40)
 	pktVirt[0] = 0x45
 	binary.BigEndian.PutUint16(pktVirt[2:4], 40)
 	pktVirt[9] = 6
-	copy(pktVirt[12:16], net.ParseIP("100.64.100.2").To4())
-	copy(pktVirt[16:20], net.ParseIP("100.64.100.1").To4())
+	copy(pktVirt[12:16], net.ParseIP("198.18.0.2").To4())
+	copy(pktVirt[16:20], net.ParseIP("198.18.0.1").To4())
 	binary.BigEndian.PutUint16(pktVirt[20:22], 54321)
 	binary.BigEndian.PutUint16(pktVirt[22:24], 80)
 
@@ -68,7 +68,7 @@ func TestClassifyNonDNSPacket(t *testing.T) {
 	pktNormal[0] = 0x45
 	binary.BigEndian.PutUint16(pktNormal[2:4], 40)
 	pktNormal[9] = 6
-	copy(pktNormal[12:16], net.ParseIP("100.64.100.2").To4())
+	copy(pktNormal[12:16], net.ParseIP("198.18.0.2").To4())
 	copy(pktNormal[16:20], net.ParseIP("1.1.1.1").To4())
 	binary.BigEndian.PutUint16(pktNormal[20:22], 54321)
 	binary.BigEndian.PutUint16(pktNormal[22:24], 443)

@@ -211,6 +211,21 @@ class VpnSessionControllerTest {
     }
 
     @Test
+    fun `restart during startup cancels old route establishment`() = session { f ->
+        f.configGate = CompletableDeferred()
+        f.controller.start()
+        runCurrent()
+        f.controller.restart()
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        f.configGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(VpnState.RUNNING, f.state)
+        assertEquals(1, f.establishCalls)
+    }
+
+    @Test
     fun `a supervisor start resets the retry counter`() = session { f ->
         f.tunnelResults += listOf(TunnelResult.Failure, f.success())
         f.controller.start()

@@ -39,13 +39,13 @@ class TunnelPlannerTest {
             TunnelPlan(
                 session = "BlockAds",
                 mtu = 1350,
-                addresses = listOf(Cidr("100.64.100.2", 32), Cidr("fd00::2", 128)),
+                addresses = listOf(Cidr("198.18.0.2", 32), Cidr("fd00::2", 128)),
                 routes = listOf(
-                    TunnelRoute(Cidr("100.64.100.1", 32)),
+                    TunnelRoute(Cidr("198.18.0.1", 32)),
                     TunnelRoute(Cidr("fd00::1", 128)),
                     TunnelRoute(Cidr("0.0.0.0", 0)),
                 ),
-                dnsServers = listOf("100.64.100.1", "fd00::1"),
+                dnsServers = listOf("198.18.0.1", "fd00::1"),
                 disallowedApps = listOf("app.pwhs.blockads"),
                 allowBypass = true,
                 resolvedWgConfigJson = "",
@@ -88,10 +88,10 @@ class TunnelPlannerTest {
         assertTrue(plan.isWireGuard)
         assertFalse(plan.fellBackToDirect)
         assertEquals(
-            listOf(Cidr("10.8.0.2", 24), Cidr("fd00:8::2", 128), Cidr("10.9.0.2", 32), Cidr("100.64.100.2", 32)),
+            listOf(Cidr("10.8.0.2", 24), Cidr("fd00:8::2", 128), Cidr("10.9.0.2", 32), Cidr("198.18.0.2", 32)),
             plan.addresses,
         )
-        assertEquals(listOf("100.64.100.1"), plan.dnsServers)
+        assertEquals(listOf("198.18.0.1"), plan.dnsServers)
     }
 
     @Test
@@ -100,7 +100,7 @@ class TunnelPlannerTest {
             listOf(
                 TunnelRoute(Cidr("0.0.0.0", 0)),
                 TunnelRoute(Cidr("::", 0)),
-                TunnelRoute(Cidr("100.64.100.1", 32)),
+                TunnelRoute(Cidr("198.18.0.1", 32)),
             ),
             TunnelPlanner.plan(wg()).routes,
         )
@@ -114,7 +114,7 @@ class TunnelPlannerTest {
             assertEquals(decomposedLan, routes.take(decomposedLan.size))
             assertEquals(TunnelRoute(Cidr("::", 0)), routes[decomposedLan.size])
             assertEquals(lan, routes.filter { it.excluded }.map { "${it.cidr.address}/${it.cidr.prefix}" })
-            assertEquals(TunnelRoute(Cidr("100.64.100.1", 32)), routes.last())
+            assertEquals(TunnelRoute(Cidr("198.18.0.1", 32)), routes.last())
         }
         for (sdk in 26..32) {
             val routes = TunnelPlanner.plan(wg(excludeLan = true, sdkInt = sdk)).routes

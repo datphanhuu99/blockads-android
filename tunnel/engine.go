@@ -140,7 +140,8 @@ type Engine struct {
 
 	// blockWebRTC: when true, UDP STUN (ports 3478, 5349, 19302-19309) and
 	// TCP STUN/TURN flows are dropped to prevent WebRTC IP leak on websites.
-	blockWebRTC atomic.Bool
+	blockWebRTC       atomic.Bool
+	filteringDisabled atomic.Bool
 
 	// Stack-mode MITM state (Phase D). When both are non-nil, the stack
 	// uses the MITM TCP handler; otherwise the Phase C direct-dial
@@ -163,7 +164,8 @@ type Engine struct {
 	proxyClient atomic.Pointer[proxy.Client]
 
 	// Tailscale manager (lightweight integration)
-	tsManager atomic.Pointer[tailscale.Manager]
+	tailscaleDirectory string
+	tsManager          atomic.Pointer[tailscale.Manager]
 
 	// preferredIPType controls whether IPv4 or IPv6 DNS records are preferred:
 	// "auto" (default): dual stack, allow both A and AAAA queries.
@@ -404,12 +406,18 @@ func (e *Engine) SetDoHBlocklist(content string) {
 
 // IsDoHBlockingEnabled reports whether DoH blocking is currently active.
 func (e *Engine) IsDoHBlockingEnabled() bool {
+	if !e.IsFilteringEnabled() {
+		return false
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return len(e.dohDomains) > 0
 }
 
 func (e *Engine) isDoHDomain(domain string) bool {
+	if !e.IsFilteringEnabled() {
+		return false
+	}
 	e.mu.Lock()
 	m := e.dohDomains
 	e.mu.Unlock()

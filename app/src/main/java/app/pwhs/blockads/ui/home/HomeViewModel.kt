@@ -81,7 +81,6 @@ class HomeViewModel(
         .combine(appPrefs.wgActiveProfileId) { profiles, activeId ->
             profiles.firstOrNull { it.id == activeId }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
     val activeSsProfile: StateFlow<ShadowsocksProfile?> = appPrefs.ssProfile
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -132,13 +131,11 @@ class HomeViewModel(
             appPrefs.updateStabilityTipHardwareState(batteryIgnored, alwaysOn)
         }
     }
-
     val dismissedFeatureTips: StateFlow<Set<String>> = appPrefs.dismissedFeatureTips
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     private val _hasInteractedWithTipThisSession = MutableStateFlow(false)
     val hasInteractedWithTipThisSession: StateFlow<Boolean> = _hasInteractedWithTipThisSession.asStateFlow()
-
     fun markTipDismissedThisSession() {
         _hasInteractedWithTipThisSession.value = true
     }
@@ -149,20 +146,20 @@ class HomeViewModel(
             appPrefs.dismissFeatureTip(tipId)
         }
     }
-
     // ── Reactive VPN state (derived from the single source of truth) ──
     val vpnEnabled: StateFlow<Boolean> = combine(
         AdBlockVpnService.state,
-        RootProxyService.state
-    ) { state1, state2 ->
-        state1 == VpnState.RUNNING || state1 == VpnState.STOPPING ||
+        RootProxyService.state,
+        appPrefs.adBlockingEnabled
+    ) { state1, state2, filtering ->
+        (filtering && (state1 == VpnState.RUNNING || state1 == VpnState.STOPPING)) ||
         state2 == VpnState.RUNNING || state2 == VpnState.STOPPING
     }.stateIn(
+
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         AdBlockVpnService.isRunning || AdBlockVpnService.isStopping || RootProxyService.isRunning
     )
-
     val vpnConnecting: StateFlow<Boolean> = combine(
         AdBlockVpnService.state,
         RootProxyService.state
@@ -186,7 +183,6 @@ class HomeViewModel(
 
     private val _recentFilter = MutableStateFlow(RecentLogFilter.BLOCKED)
     val recentFilter: StateFlow<RecentLogFilter> = _recentFilter.asStateFlow()
-
     val recentLogs: StateFlow<List<DnsLogEntry>> = combine(
         _recentFilter,
         dnsLogDao.getRecentBlocked(5),
@@ -200,7 +196,6 @@ class HomeViewModel(
     fun setRecentFilter(filter: RecentLogFilter) {
         _recentFilter.value = filter
     }
-
     val networkSpeed: StateFlow<NetworkSpeed> = NetworkSpeedMonitor.observeNetworkSpeed()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NetworkSpeed())
 
@@ -226,20 +221,16 @@ class HomeViewModel(
             appPrefs.setLastSeenMilestoneDialog(milestone)
         }
     }
-
     val securityFilterIds: StateFlow<Set<String>> = filterListDao.getAll()
         .map { list -> list.filter { it.category == FilterList.CATEGORY_SECURITY }.map { it.id.toString() }.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
     private val _filterLoadFailed = MutableStateFlow(false)
     val filterLoadFailed: StateFlow<Boolean> = _filterLoadFailed.asStateFlow()
-
     private val _protectionUptimeMs = MutableStateFlow(0L)
     val protectionUptimeMs: StateFlow<Long> = _protectionUptimeMs.asStateFlow()
-
     val domainCount: StateFlow<Int> = filterRepo.domainCountFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), filterRepo.domainCount)
 
@@ -345,7 +336,6 @@ class HomeViewModel(
             val cleanDomain = domain.trim().lowercase()
             val domainRuleText = "@@||$cleanDomain^"
             val wildcardRuleText = "@@||*.$cleanDomain^"
-
             var addedAny = false
             if (customDnsRuleDao.exists(domainRuleText) == 0) {
                 val domainRule = CustomRuleParser.parseRule(domainRuleText)
@@ -387,27 +377,32 @@ class HomeViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val oldMode = appPrefs.routingMode.first()
             if (oldMode == mode) return@launch
-
+            if (appPrefs.tailscale.isEnabledSnapshot() &&
+                !app.pwhs.blockads.service.vpn.TailscaleRoutingPolicy.supports(mode, "")) {
+                _events.toast(R.string.feature_ts_mode_incompatible)
+                return@launch
+            }
             if (mode == AppPreferences.ROUTING_MODE_ROOT) {
                 if (!IptablesManager.isRootAvailable()) {
                     _events.toast(R.string.root_not_available)
                     return@launch
                 }
             }
-
             if (mode == AppPreferences.ROUTING_MODE_PROXY_VPN || mode == AppPreferences.ROUTING_MODE_WIREGUARD) {
                 var activeType = appPrefs.getActiveProxyTypeSnapshot()
                 val activeWg = appPrefs.getActiveWgProfileSnapshot()
                 val activeProxy = appPrefs.getActiveProxyProfileSnapshot() ?: appPrefs.getSsProfileSnapshot()
-
                 if (activeType == AppPreferences.PROXY_TYPE_WIREGUARD && activeWg == null && activeProxy != null) {
                     activeType = AppPreferences.PROXY_TYPE_SHADOWSOCKS
-                    appPrefs.setActiveProxyType(AppPreferences.PROXY_TYPE_SHADOWSOCKS)
                 } else if (activeType != AppPreferences.PROXY_TYPE_WIREGUARD && activeProxy == null && activeWg != null) {
                     activeType = AppPreferences.PROXY_TYPE_WIREGUARD
-                    appPrefs.setActiveProxyType(AppPreferences.PROXY_TYPE_WIREGUARD)
                 }
-
+                if (appPrefs.tailscale.isEnabledSnapshot() &&
+                    !app.pwhs.blockads.service.vpn.TailscaleRoutingPolicy.supports(mode, activeType)) {
+                    _events.toast(R.string.feature_ts_mode_incompatible)
+                    return@launch
+                }
+                if (activeType != appPrefs.getActiveProxyTypeSnapshot()) appPrefs.setActiveProxyType(activeType)
                 if (activeType == AppPreferences.PROXY_TYPE_WIREGUARD || mode == AppPreferences.ROUTING_MODE_WIREGUARD) {
                     val active = activeWg
                     if (active == null) {
@@ -429,7 +424,6 @@ class HomeViewModel(
                     _events.toast(R.string.wireguard_https_filtering_disabled)
                 }
             }
-
             if (mode == AppPreferences.ROUTING_MODE_SHADOWSOCKS) {
                 val active = appPrefs.getSsProfileSnapshot()
                 if (active == null) {
@@ -441,15 +435,11 @@ class HomeViewModel(
                     _events.toast(R.string.wireguard_https_filtering_disabled)
                 }
             }
-
             appPrefs.setRoutingMode(mode)
-
             val isRunning = AdBlockVpnService.isRunning || RootProxyService.isRunning
             if (!isRunning) return@launch
-
             val oldWasRoot = oldMode == AppPreferences.ROUTING_MODE_ROOT
             val newIsRoot = mode == AppPreferences.ROUTING_MODE_ROOT
-
             if (oldWasRoot != newIsRoot) {
                 if (newIsRoot) {
                     val stopIntent = Intent(context, AdBlockVpnService::class.java).apply {

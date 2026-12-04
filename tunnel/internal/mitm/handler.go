@@ -74,23 +74,17 @@ func NewMitmTcpHandler(
 			blocker.LogConnection(flow, ProtocolTCP)
 		}
 
-		// Gate -1 — DNS-over-TLS (port 853). Under full-tunnel routing the
-		// system's Private DNS resolver probes DoT against our fake DNS
-		// server (10.0.0.1 / fd00::1), which isn't a real host — the dial
-		// Gate -1 — DNS-over-TLS (port 853). Under full-tunnel routing the
-		// system's Private DNS resolver probes DoT against our fake DNS
-		// server (100.64.100.1 / fd00::1), which isn't a real host — the dial
-		// would hang for flowDialTimeout (10s) and stall all DNS. Close
-		// immediately so Android falls back to plaintext DNS on port 53,
-		// which the engine intercepts and filters. Mirrors the fake-DNS /
-		// force-port-53 approach already used in WireGuard mode.
-		if flow.serverPort == 853 {
-			return
-		}
-
 		// Never attempt to dial our virtual TUN DNS IPs on non-DNS ports
 		s := flow.serverIP.String()
-		if s == "100.64.100.1" || s == "fd00::1" || s == "192.0.2.2" || s == "2001:db8:1111::2" {
+		if s == "198.18.0.1" || s == "fd00::1" || s == "192.0.2.2" || s == "2001:db8:1111::2" {
+			return
+		}
+		if !filteringEnabled(blocker) {
+			relayDirectFromFlow(conn, flow, blocker, protectFn)
+			return
+		}
+		// Filtered DoT flows fall back to the intercepted port 53 resolver.
+		if flow.serverPort == 853 {
 			return
 		}
 
@@ -149,9 +143,9 @@ func NewMitmTcpHandler(
 		// Always intercepted and served locally from memory regardless of UID allowlist.
 		if IsLocalAssetHost(hostname) {
 			if classification == classTLS {
-				serveLocalAssetTLS(conn, peekedReader, certMgr, hostname)
+				serveLocalAssetTLS(conn, peekedReader, certMgr, hostname, blocker)
 			} else {
-				serveLocalAssetPlaintext(conn, peekedReader)
+				serveLocalAssetPlaintext(conn, peekedReader, blocker)
 			}
 			return
 		}

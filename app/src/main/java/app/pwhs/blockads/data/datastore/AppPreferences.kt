@@ -122,6 +122,9 @@ class AppPreferences internal constructor(
     }
 
     // ── VPN & Security Flows ─────────────────────────────────────────────
+    val adBlockingEnabled: Flow<Boolean> get() = vpnSecurity.adBlockingEnabled
+    suspend fun setAdBlockingEnabled(enabled: Boolean) = vpnSecurity.setAdBlockingEnabled(enabled)
+
     val vpnEnabled: Flow<Boolean> get() = vpnSecurity.vpnEnabled
     val autoReconnect: Flow<Boolean> get() = vpnSecurity.autoReconnect
     val onboardingCompleted: Flow<Boolean> get() = vpnSecurity.onboardingCompleted

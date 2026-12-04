@@ -203,6 +203,9 @@ func (e *Engine) StartFull(fd int, protector SocketProtector) {
 			handleDNSOverTCP(conn, e)
 			return
 		}
+		if e.relayTailnet(conn, flow, "tcp") {
+			return
+		}
 		tcpHandler(conn)
 	})
 	stack.SetUdpHandler(newFullTunnelUdpHandler(e, filter, uidr, protectFn))
@@ -251,20 +254,23 @@ func newFullTunnelUdpHandler(engine *Engine, filter *MitmFilter, uidr UIDResolve
 			handleDNSOverUDP(conn, engine)
 			return
 		}
+		if engine.relayTailnet(conn, flow, "udp") {
+			return
+		}
 		// Gate -1.6: Ruleset IP rules (e.g. IP-CIDR, REJECT)
 		if engine.IsDomainBlocked(flow.serverIP.String()) {
 			_ = conn.Close()
 			return
 		}
 		// Gate -1.7: WebRTC STUN leak protection (ports 3478, 5349, 19302-19309)
-		if engine.blockWebRTC.Load() && isStunPort(flow.serverPort) {
+		if engine.IsFilteringEnabled() && engine.blockWebRTC.Load() && isStunPort(flow.serverPort) {
 			_ = conn.Close()
 			return
 		}
 		engine.logConnection(flow, ProtocolUDP)
 
 		// When Proxy (Shadowsocks, Trojan, VLESS) is active, drop QUIC (UDP 443) so browsers fall back to TCP through the proxy.
-		if (engine.proxyClient.Load() != nil || engine.ssClient.Load() != nil) && flow.serverPort == 443 {
+		if engine.IsFilteringEnabled() && (engine.proxyClient.Load() != nil || engine.ssClient.Load() != nil) && flow.serverPort == 443 {
 			_ = conn.Close()
 			return
 		}
@@ -273,7 +279,7 @@ func newFullTunnelUdpHandler(engine *Engine, filter *MitmFilter, uidr UIDResolve
 		// when MITM is active and HTTP/3 filtering is enabled from the UI.
 		// Default off → relay QUIC so pages load fully. DNS-level blocking
 		// still applies either way.
-		if engine.quicDrop.Load() && filter != nil && filter.HasAllowedUIDs() && flow.serverPort == 443 {
+		if engine.IsFilteringEnabled() && engine.quicDrop.Load() && filter != nil && filter.HasAllowedUIDs() && flow.serverPort == 443 {
 			uid := resolveFlowUID(uidr, ProtocolUDP, flow)
 			if uid != UIDUnknown && filter.IsUIDAllowed(uid) {
 				_ = conn.Close()
@@ -300,7 +306,7 @@ func newFullPassthroughTcpHandler(engine *Engine, uidr UIDResolver, protectFn fu
 		defer conn.Close()
 		flow := tcpFlowID(conn)
 		// Gate -1: DoT (port 853) - close to force fallback to port 53 DNS
-		if flow.serverPort == 853 {
+		if engine.IsFilteringEnabled() && flow.serverPort == 853 {
 			return
 		}
 		if isVirtualDnsIP(flow.serverIP) {
@@ -315,7 +321,7 @@ func newFullPassthroughTcpHandler(engine *Engine, uidr UIDResolver, protectFn fu
 			return
 		}
 		// Gate -1.7: WebRTC STUN/TURN over TCP (ports 3478, 5349)
-		if engine.blockWebRTC.Load() && (flow.serverPort == 3478 || flow.serverPort == 5349) {
+		if engine.IsFilteringEnabled() && engine.blockWebRTC.Load() && (flow.serverPort == 3478 || flow.serverPort == 5349) {
 			return
 		}
 		engine.logConnection(flow, ProtocolTCP)
@@ -416,7 +422,7 @@ func (w *udpDNSResponseWriter) WriteMsg(m *dns.Msg) error {
 func (w *udpDNSResponseWriter) Write(b []byte) (int, error) { return w.conn.Write(b) }
 
 func (w *udpDNSResponseWriter) Close() error        { return nil }
-func (w *udpDNSResponseWriter) TsigStatus() error    { return nil }
+func (w *udpDNSResponseWriter) TsigStatus() error   { return nil }
 func (w *udpDNSResponseWriter) TsigTimersOnly(bool) {}
 func (w *udpDNSResponseWriter) Hijack()             {}
 
@@ -426,7 +432,7 @@ func isVirtualDnsIP(ip net.IP) bool {
 		return false
 	}
 	s := ip.String()
-	return s == "100.64.100.1" || s == "fd00::1" || s == "192.0.2.2" || s == "2001:db8:1111::2"
+	return s == "198.18.0.1" || s == "fd00::1" || s == "192.0.2.2" || s == "2001:db8:1111::2"
 }
 
 // handleDNSOverTCP reads DNS query frames off a stack TCP flow (RFC 7766), runs
@@ -488,7 +494,6 @@ func (w *tcpDNSResponseWriter) Write(b []byte) (int, error) {
 }
 
 func (w *tcpDNSResponseWriter) Close() error        { return nil }
-func (w *tcpDNSResponseWriter) TsigStatus() error    { return nil }
+func (w *tcpDNSResponseWriter) TsigStatus() error   { return nil }
 func (w *tcpDNSResponseWriter) TsigTimersOnly(bool) {}
 func (w *tcpDNSResponseWriter) Hijack()             {}
-

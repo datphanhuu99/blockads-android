@@ -56,7 +56,7 @@ object TunnelPlanner {
             val ip = parts[0]
             val prefix = parts.getOrNull(1)?.toIntOrNull()
             Cidr(ip, prefix ?: if (ip.contains(":")) 128 else 32)
-        } + Cidr("100.64.100.2", 32)
+        } + Cidr("198.18.0.2", 32)
 
         val excludes = if (input.excludeLan && input.sdkInt >= Build.VERSION_CODES.TIRAMISU) {
             LAN_EXCLUDES.map { TunnelRoute(it, excluded = true) }
@@ -64,14 +64,14 @@ object TunnelPlanner {
         val routes = ipv4Routes(input.excludeLan) +
             TunnelRoute(Cidr("::", 0)) +
             excludes +
-            TunnelRoute(Cidr("100.64.100.1", 32))
+            TunnelRoute(Cidr("198.18.0.1", 32))
 
         return TunnelPlan(
             session = SESSION_WIREGUARD,
             mtu = MTU_WIREGUARD,
             addresses = addresses,
             routes = routes,
-            dnsServers = listOf("100.64.100.1"),
+            dnsServers = listOf("198.18.0.1"),
             disallowedApps = emptyList(),
             allowBypass = false,
             resolvedWgConfigJson = "",
@@ -83,12 +83,12 @@ object TunnelPlanner {
     private fun directPlan(input: TunnelPlanInput): TunnelPlan = TunnelPlan(
         session = SESSION_DIRECT,
         mtu = MTU_DIRECT,
-        addresses = listOf(Cidr("100.64.100.2", 32), Cidr("fd00::2", 128)),
+        addresses = listOf(Cidr("198.18.0.2", 32), Cidr("fd00::2", 128)),
         routes = listOf(
-            TunnelRoute(Cidr("100.64.100.1", 32)),
+            TunnelRoute(Cidr("198.18.0.1", 32)),
             TunnelRoute(Cidr("fd00::1", 128)),
         ) + ipv4Routes(input.excludeLan),
-        dnsServers = listOf("100.64.100.1", "fd00::1"),
+        dnsServers = listOf("198.18.0.1", "fd00::1"),
         disallowedApps = emptyList(),
         allowBypass = true,
         resolvedWgConfigJson = "",

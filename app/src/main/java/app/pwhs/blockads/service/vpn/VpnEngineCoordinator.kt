@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import timber.log.Timber
 
 data class StartupConfig(
@@ -93,6 +95,7 @@ class VpnEngineCoordinator(
     }
 
     suspend fun configureEngine(goTunnelAdapter: GoTunnelAdapter, config: StartupConfig) {
+        goTunnelAdapter.setFilteringEnabled(appPrefs.adBlockingEnabled.first())
         var finalUpstreamDns = config.upstreamDns
         var finalFallbackDns = config.fallbackDns
         var finalDnsProtocol = config.dnsProtocol.name
@@ -216,19 +219,13 @@ class VpnEngineCoordinator(
         val blockDohBypass = appPrefs.getBlockDohBypassSnapshot()
         val blockWebRtc = appPrefs.getBlockWebRtcLeakSnapshot()
 
-        // Tailscale temporarily disabled for hotfix
-        if (false && appPrefs.tailscale.isEnabledSnapshot()) {
-            val tsState = appPrefs.tailscale.getStateJsonSnapshot()
-            val tsControlUrl = appPrefs.tailscale.getControlUrlSnapshot()
-            val tsAuthKey = appPrefs.tailscale.getAuthKeySnapshot()
-            val updatedState = goTunnelAdapter.configureTailscale(tsState, tsControlUrl, tsAuthKey)
-            if (updatedState.isNotEmpty() && updatedState != "{}") {
-                appPrefs.tailscale.setStateJson(updatedState)
-            }
-            val exitNodeId = appPrefs.tailscale.getExitNodeIdSnapshot()
-            if (exitNodeId != 0L) {
-                goTunnelAdapter.setTailscaleExitNode(exitNodeId)
-            }
+        check(!appPrefs.tailscale.isEnabledSnapshot() ||
+            TailscaleRoutingPolicy.supports(routingMode, appPrefs.getActiveProxyTypeSnapshot())) {
+            TailscaleRoutingPolicy.INCOMPATIBLE_MESSAGE
+        }
+        goTunnelAdapter.prepareTailscale(socketProtector, interfacesRequired = appPrefs.tailscale.isEnabledSnapshot())
+        if (appPrefs.tailscale.isEnabledSnapshot()) {
+            startTailscale(goTunnelAdapter, socketProtector)
         }
 
         goTunnelAdapter.start(
@@ -245,6 +242,19 @@ class VpnEngineCoordinator(
             blockWebRtc = blockWebRtc,
             socketProtector = socketProtector
         )
+    }
+
+    suspend fun startTailscale(goTunnelAdapter: GoTunnelAdapter, socketProtector: (Int) -> Boolean) {
+        goTunnelAdapter.prepareTailscale(socketProtector)
+        val updatedState = goTunnelAdapter.configureTailscale(
+            appPrefs.tailscale.getStateJsonSnapshot(),
+            appPrefs.tailscale.getControlUrlSnapshot(),
+            appPrefs.tailscale.getAuthKeySnapshot()
+        )
+        if (updatedState.isNotEmpty() && updatedState != "{}") {
+            appPrefs.tailscale.persistRunningState(updatedState)
+        }
+        goTunnelAdapter.startTailscaleSession("blockads-android")
     }
 
     suspend fun handleLinkPropertiesChanged(
@@ -273,6 +283,23 @@ class VpnEngineCoordinator(
 
     fun startFilterUpdateWatcher(scope: CoroutineScope, goTunnelAdapter: GoTunnelAdapter) {
         scope.launch {
+            var lastState = appPrefs.tailscale.getStateJsonSnapshot()
+            while (isActive) {
+                try {
+                    if (appPrefs.tailscale.isEnabledSnapshot()) {
+                        val state = goTunnelAdapter.getTailscaleState()
+                        if (state.isNotEmpty() && state != "{}" && state != lastState) {
+                            appPrefs.tailscale.persistRunningState(state)
+                            lastState = state
+                        }
+                    }
+                } catch (_: Exception) {
+                    Timber.w("Unable to persist encrypted Tailscale state")
+                }
+                delay(1000)
+            }
+        }
+        scope.launch {
             filterRepo.domainCountFlow.drop(1).collectLatest { count ->
                 Timber.d("Filter count changed to $count. Dynamically updating Native Go Tries & Cosmetic rules.")
                 goTunnelAdapter.updateTries()
@@ -287,7 +314,7 @@ class VpnEngineCoordinator(
     }
 
     private fun isInternalVpnDns(ip: String): Boolean {
-        return ip == "100.64.100.1" || ip == "fd00::1" || ip.startsWith("100.64.100.") || ip.startsWith("fd00:")
+        return ip == "198.18.0.1" || ip == "fd00::1" || ip.startsWith("198.18.0.") || ip.startsWith("fd00:")
     }
 
     private fun resolveSystemDnsPair(dnsList: List<String>, configuredFallback: String): Pair<String, String> {

@@ -109,7 +109,6 @@ class ProxyVpnViewModel(
     val proxySubscriptions: StateFlow<List<ProxySubscription>> = subscriptionDelegate.proxySubscriptions
     val lastSubscriptionUrl: StateFlow<String?> = subscriptionDelegate.lastSubscriptionUrl
     val isUpdatingSubscription: StateFlow<Boolean> = subscriptionDelegate.isUpdatingSubscription
-
     fun updateSubscription(subscription: ProxySubscription? = null) = subscriptionDelegate.updateSubscription(subscription)
     fun updateAllSubscriptions() = subscriptionDelegate.updateAllSubscriptions()
     fun deleteSubscription(id: String, deleteNodes: Boolean = true) = subscriptionDelegate.deleteSubscription(id, deleteNodes)
@@ -121,7 +120,6 @@ class ProxyVpnViewModel(
 
     private val _isPingingAllWg = MutableStateFlow(false)
     val isPingingAllWg: StateFlow<Boolean> = _isPingingAllWg.asStateFlow()
-
     fun pingWireGuardProfile(profileId: String) {
         val target = _wgProfiles.value.firstOrNull { it.id == profileId } ?: return
         viewModelScope.launch {
@@ -130,7 +128,6 @@ class ProxyVpnViewModel(
             _wgPingResults.update { it + (profileId to res) }
         }
     }
-
     fun pingAllWireGuardProfiles() {
         val profiles = _wgProfiles.value
         if (profiles.isEmpty() || _isPingingAllWg.value) return
@@ -145,7 +142,6 @@ class ProxyVpnViewModel(
             _isPingingAllWg.value = false
         }
     }
-
     fun pingAll() {
         pingAllWireGuardProfiles()
         pingAllProxyNodes()
@@ -207,7 +203,6 @@ class ProxyVpnViewModel(
             _allowAppBypass.value = appPrefs.allowAppBypass.first()
         }
     }
-
     fun refreshNetworkAndIp() = networkInfoDelegate.refreshPublicIp()
     fun selectTab(index: Int) { _selectedTab.value = index }
     fun clearError() { _error.value = null }
@@ -218,7 +213,6 @@ class ProxyVpnViewModel(
             _events.emit(ProxyVpnUiEvent.HttpsFilteringDisabled)
         }
     }
-
     fun toggleProxyVpn() {
         viewModelScope.launch {
             val currentlyActive = _isProxyActive.value
@@ -226,8 +220,12 @@ class ProxyVpnViewModel(
                 appPrefs.setRoutingMode(AppPreferences.ROUTING_MODE_DIRECT)
                 _events.emit(ProxyVpnUiEvent.ProxyVpnToggled(false))
             } else {
-                disableHttpsFilteringIfNeeded()
                 val targetType = if (_selectedTab.value == 1) AppPreferences.PROXY_TYPE_SHADOWSOCKS else AppPreferences.PROXY_TYPE_WIREGUARD
+                if (targetType == AppPreferences.PROXY_TYPE_WIREGUARD && appPrefs.tailscale.isEnabledSnapshot()) {
+                    _error.value = getApplication<Application>().getString(R.string.feature_ts_mode_incompatible)
+                    return@launch
+                }
+                disableHttpsFilteringIfNeeded()
                 appPrefs.setActiveProxyType(targetType)
                 appPrefs.setRoutingMode(AppPreferences.ROUTING_MODE_PROXY_VPN)
                 _events.emit(ProxyVpnUiEvent.ProxyVpnToggled(true))
@@ -235,7 +233,6 @@ class ProxyVpnViewModel(
             ServiceController.requestRestart(getApplication())
         }
     }
-
     fun setPreferredIPType(type: String) {
         viewModelScope.launch {
             appPrefs.setPreferredIPType(type)
@@ -243,9 +240,12 @@ class ProxyVpnViewModel(
     }
 
     // ── WireGuard Operations ─────────────────────────────────────────────
-
     fun setActiveWireGuardProfile(id: String) {
         viewModelScope.launch {
+            if (appPrefs.tailscale.isEnabledSnapshot()) {
+                _error.value = getApplication<Application>().getString(R.string.feature_ts_mode_incompatible)
+                return@launch
+            }
             val profile = _wgProfiles.value.firstOrNull { it.id == id } ?: return@launch
             profile.configIssue?.let { issue ->
                 _error.value = fixFirstMessage(profile, issue)
@@ -259,7 +259,6 @@ class ProxyVpnViewModel(
             ServiceController.requestRestart(getApplication())
         }
     }
-
     fun importWireGuardFromUri(uri: Uri) {
         viewModelScope.launch {
             _isLoadingWg.value = true
@@ -290,7 +289,6 @@ class ProxyVpnViewModel(
             }
         }
     }
-
     fun renameWireGuardProfile(id: String, newName: String) {
         val name = newName.trim()
         if (name.isEmpty()) return
@@ -299,7 +297,6 @@ class ProxyVpnViewModel(
             _events.emit(ProxyVpnUiEvent.ProfileRenamed)
         }
     }
-
     fun deleteWireGuardProfile(id: String) {
         viewModelScope.launch {
             val target = _wgProfiles.value.firstOrNull { it.id == id } ?: return@launch
@@ -316,7 +313,6 @@ class ProxyVpnViewModel(
             }
         }
     }
-
     fun setSplitDnsZones(zones: String) {
         _splitDnsZones.value = zones
         viewModelScope.launch {
@@ -324,7 +320,6 @@ class ProxyVpnViewModel(
             if (_isProxyActive.value) ServiceController.requestRestart(getApplication())
         }
     }
-
     fun setExcludeLan(enabled: Boolean) {
         _excludeLan.value = enabled
         viewModelScope.launch {
@@ -332,7 +327,6 @@ class ProxyVpnViewModel(
             if (_isProxyActive.value) ServiceController.requestRestart(getApplication())
         }
     }
-
     fun setAllowAppBypass(enabled: Boolean) {
         _allowAppBypass.value = enabled
         viewModelScope.launch {
@@ -342,7 +336,6 @@ class ProxyVpnViewModel(
     }
 
     // ── Proxy Nodes (VLESS, Trojan, Shadowsocks) Operations ──────────────
-
     fun setActiveProxyProfile(id: String) {
         viewModelScope.launch {
             val profile = _proxyProfiles.value.firstOrNull { it.id == id } ?: return@launch
@@ -419,7 +412,6 @@ class ProxyVpnViewModel(
             }
         )
     }
-
     fun pingProxyNode(profileId: String) {
         val target = _proxyProfiles.value.firstOrNull { it.id == profileId } ?: return
         viewModelScope.launch {
@@ -428,7 +420,6 @@ class ProxyVpnViewModel(
             _pingResults.update { it + (profileId to res) }
         }
     }
-
     fun pingAllProxyNodes() {
         val profiles = _proxyProfiles.value
         if (profiles.isEmpty() || _isPingingAll.value) return
@@ -443,7 +434,6 @@ class ProxyVpnViewModel(
             _isPingingAll.value = false
         }
     }
-
     fun renameProxyProfile(id: String, newName: String) {
         val name = newName.trim()
         if (name.isEmpty()) return
@@ -452,7 +442,6 @@ class ProxyVpnViewModel(
             _events.emit(ProxyVpnUiEvent.ProfileRenamed)
         }
     }
-
     fun deleteProxyProfile(id: String) {
         viewModelScope.launch {
             val target = _proxyProfiles.value.firstOrNull { it.id == id } ?: return@launch

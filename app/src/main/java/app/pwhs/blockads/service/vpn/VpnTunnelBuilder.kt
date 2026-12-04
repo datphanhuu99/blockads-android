@@ -32,6 +32,9 @@ class VpnTunnelBuilder(
     private val appPrefs: AppPreferences
 ) {
 
+    @Volatile var capturesTailnet: Boolean = false
+        private set
+
     fun establish(whitelistedApps: Set<String>): TunnelResult {
         if (VpnService.prepare(vpnService) != null) {
             Timber.e("VPN is not prepared or permission was revoked.")
@@ -42,6 +45,10 @@ class VpnTunnelBuilder(
             val routingMode = runBlocking {
                 appPrefs.getRoutingModeSnapshot()
             }
+            val tailscaleEnabled = runBlocking { appPrefs.tailscale.isEnabledSnapshot() }
+            check(!tailscaleEnabled || TailscaleRoutingPolicy.supports(
+                routingMode, runBlocking { appPrefs.getActiveProxyTypeSnapshot() }
+            )) { TailscaleRoutingPolicy.INCOMPATIBLE_MESSAGE }
             var resolvedWgConfigJson = ""
             val isWg = when (routingMode) {
                 AppPreferences.ROUTING_MODE_WIREGUARD -> true
@@ -117,7 +124,7 @@ class VpnTunnelBuilder(
                 }
                 // wireguard-go must get the same normalized entries the TUN routes; one bad entry fails the whole device.
                 resolvedWgConfigJson = wgConfig.copy(peers = routing.peers).toJson()
-                val excludeLan = runBlocking { appPrefs.excludeLan.first() }
+                val excludeLan = runBlocking { appPrefs.excludeLan.first() && !tailscaleEnabled }
                 for (route in routing.tunRoutes) {
                     // The decomposed routes stand in for 0.0.0.0/0 and also work below API 33.
                     if (excludeLan && !route.isIpv6 && route.prefixLength == 0) {
@@ -152,29 +159,29 @@ class VpnTunnelBuilder(
                     }
                 }
 
-                b.addAddress("100.64.100.2", 32)
-                b.addDnsServer("100.64.100.1")
-                b.addRoute("100.64.100.1", 32)
+                b.addAddress("198.18.0.2", 32)
+                b.addDnsServer("198.18.0.1")
+                b.addRoute("198.18.0.1", 32)
                 b.addAddress("fd00::2", 128)
                 b.addDnsServer("fd00::1")
                 b.addRoute("fd00::1", 128)
                 b
             } else {
-                val excludeLan = runBlocking { appPrefs.excludeLan.first() }
+                val excludeLan = runBlocking { appPrefs.excludeLan.first() && !tailscaleEnabled }
                 val preferredIp = if (isProxyOutbound) {
                     runBlocking { appPrefs.preferredIPType.first() }
                 } else {
                     AppPreferences.PREFERRED_IP_AUTO
                 }
-                val allowIpv6 = preferredIp != AppPreferences.PREFERRED_IP_IPV4
+                val allowIpv6 = tailscaleEnabled || preferredIp != AppPreferences.PREFERRED_IP_IPV4
                 val allowIpv4 = true
                 Timber.d("Establishing VPN in direct mode (fullTunnel=true, excludeLan=$excludeLan, preferredIp=$preferredIp)")
                 val appName = vpnService.getString(R.string.app_name)
                 val b = vpnService.Builder()
                     .setSession(if (isSs) "$appName Outline" else appName)
-                    .addAddress("100.64.100.2", 32)
-                    .addRoute("100.64.100.1", 32)
-                    .addDnsServer("100.64.100.1")
+                    .addAddress("198.18.0.2", 32)
+                    .addRoute("198.18.0.1", 32)
+                    .addDnsServer("198.18.0.1")
                     .setBlocking(false)
                     .setMtu(1350)
                 if (allowIpv6) {
@@ -205,7 +212,7 @@ class VpnTunnelBuilder(
                         Timber.w(e, "Failed to exclude LAN routes")
                     }
                 }
-                if (isProxyOutbound && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (!tailscaleEnabled && isProxyOutbound && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val activeProxy = runBlocking {
                         try {
                             appPrefs.getActiveProxyProfileSnapshot()
@@ -228,6 +235,14 @@ class VpnTunnelBuilder(
                     }
                 }
                 b
+            }
+
+            if (tailscaleEnabled) {
+                // Capture all accepted subnets, including future route updates, without LAN exclusions.
+                builder.addRoute("0.0.0.0", 0)
+                builder.addRoute("::", 0)
+                builder.addRoute("100.64.0.0", 10)
+                builder.addRoute("fd7a:115c:a1e0::", 48)
             }
 
             val allExcludedApps = (whitelistedApps + vpnService.packageName)
@@ -267,6 +282,7 @@ class VpnTunnelBuilder(
                         Timber.w(e, "Failed to set TUN O_NONBLOCK via fcntl")
                     }
                 }
+                capturesTailnet = tailscaleEnabled
                 TunnelResult.Success(pfd, resolvedWgConfigJson)
             } else {
                 Timber.e("Failed to establish VPN interface")

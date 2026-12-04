@@ -190,6 +190,10 @@ class WireGuardImportViewModel(
         viewModelScope.launch {
             val newActive = !_isWgActive.value
             if (newActive) {
+                if (appPrefs.tailscale.isEnabledSnapshot()) {
+                    _error.value = getApplication<Application>().getString(R.string.feature_ts_mode_incompatible)
+                    return@launch
+                }
                 val active = appPrefs.getActiveWgProfileSnapshot()
                 if (active == null) {
                     _error.value = "Import a config first"

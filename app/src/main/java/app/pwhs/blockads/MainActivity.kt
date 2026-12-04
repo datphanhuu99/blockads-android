@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
             if (routingMode == AppPreferences.ROUTING_MODE_ROOT) {
                 if (!RootProxyService.isRunning) handleVpnToggle()
             } else {
-                if (!AdBlockVpnService.isRunning) handleVpnToggle()
+                if (!AdBlockVpnService.isRunning || !runBlocking { appPrefs.adBlockingEnabled.first() }) handleVpnToggle()
             }
         }
     }
@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
                     handleVpnToggle()
                 }
             } else {
-                if (AdBlockVpnService.isRunning) {
+                if (AdBlockVpnService.isRunning && runBlocking { appPrefs.adBlockingEnabled.first() }) {
                     val stopIntent = Intent(this, AdBlockVpnService::class.java).apply {
                         action = AdBlockVpnService.ACTION_STOP
                     }

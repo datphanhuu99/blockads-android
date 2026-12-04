@@ -76,7 +76,29 @@ class GoTunnelAdapter(
         engine.setYouTubeRestricted(youtubeRestricted)
     }
 
-    fun setPreferredIPType(type: String) = engine.setPreferredIPType(type)
+    /** IP preference chosen by settings; the engine may get a stricter one (see below). */
+    @Volatile private var requestedIpType: String = "auto"
+    @Volatile private var appliedIpType: String? = null
+
+    fun setPreferredIPType(type: String) {
+        requestedIpType = type
+        applyEffectiveIpType()
+    }
+
+    /**
+     * The TUN always offers IPv6 when Tailscale is on, so apps resolve AAAA and connect over
+     * IPv6. If the physical network has no global IPv6 (common after Wi-Fi/4G switch or wake),
+     * those connections are reset and apps look offline. Suppress AAAA while that is the case.
+     */
+    private fun applyEffectiveIpType() {
+        val requested = requestedIpType
+        val effective = if (requested == "auto" && !UnderlayIpv6.isAvailable(context)) "ipv4" else requested
+        if (effective != appliedIpType) {
+            Timber.d("Preferred IP type -> $effective (requested=$requested)")
+            appliedIpType = effective
+        }
+        engine.setPreferredIPType(effective)
+    }
 
     fun setUseTcpStack(enabled: Boolean) = engine.setUseTcpStack(enabled)
 
@@ -445,14 +467,32 @@ class GoTunnelAdapter(
 
     fun clearRulesetConfig() = engine.clearRulesetConfig()
 
+    @Volatile
+    var tailscalePreparationVersion: Long = 0
+        private set
+
+    fun setFilteringEnabled(enabled: Boolean) = engine.setFilteringEnabled(enabled)
+
+    fun prepareTailscale(socketProtector: (Int) -> Boolean, interfacesRequired: Boolean = true) {
+        TailscaleInterfaces.refresh(context, engine, required = interfacesRequired)
+        engine.setTailscaleSocketProtector(SocketProtector { fd -> socketProtector(fd.toInt()) })
+        engine.configureTailscaleDirectory(context.cacheDir.resolve("tailscale").absolutePath)
+        tailscalePreparationVersion++
+    }
+
+    fun refreshTailscaleInterfaces() {
+        TailscaleInterfaces.refresh(context, engine)
+        runCatching { applyEffectiveIpType() }
+    }
+
     fun configureTailscale(state: String, url: String, key: String): String =
-        runCatching { engine.configureTailscale(state, url, key) }.getOrDefault("{}")
+        engine.configureTailscale(state, url, key)
 
     fun startTailscaleAuth(host: String): String =
-        runCatching { engine.startTailscaleAuth(host) }.getOrDefault("")
+        engine.startTailscaleAuth(host)
 
     fun startTailscaleSession(host: String) {
-        runCatching { engine.startTailscaleSession(host) }
+        engine.startTailscaleSession(host)
     }
 
     fun stopTailscale() {

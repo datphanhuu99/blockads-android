@@ -7,13 +7,13 @@ import (
 )
 
 func TestBuildTCPResetIPv4(t *testing.T) {
-	// Build a mock IPv4 TCP SYN packet: 100.64.100.2:54321 -> 0.0.0.0:443
+	// Build a mock IPv4 TCP SYN packet: 198.18.0.2:54321 -> 0.0.0.0:443
 	synPkt := make([]byte, 40)
 	synPkt[0] = 0x45
 	binary.BigEndian.PutUint16(synPkt[2:4], 40)
 	synPkt[8] = 64
 	synPkt[9] = 6 // TCP
-	copy(synPkt[12:16], net.ParseIP("100.64.100.2").To4())
+	copy(synPkt[12:16], net.ParseIP("198.18.0.2").To4())
 	copy(synPkt[16:20], net.IPv4zero.To4())
 
 	// TCP
@@ -32,12 +32,12 @@ func TestBuildTCPResetIPv4(t *testing.T) {
 		t.Fatalf("expected 40 bytes, got %d", len(rst))
 	}
 
-	// Verify reply has swapped IPs: 0.0.0.0 -> 100.64.100.2
+	// Verify reply has swapped IPs: 0.0.0.0 -> 198.18.0.2
 	if !net.IP(rst[12:16]).Equal(net.IPv4zero) {
 		t.Errorf("expected src 0.0.0.0, got %v", net.IP(rst[12:16]))
 	}
-	if !net.IP(rst[16:20]).Equal(net.ParseIP("100.64.100.2").To4()) {
-		t.Errorf("expected dst 100.64.100.2, got %v", net.IP(rst[16:20]))
+	if !net.IP(rst[16:20]).Equal(net.ParseIP("198.18.0.2").To4()) {
+		t.Errorf("expected dst 198.18.0.2, got %v", net.IP(rst[16:20]))
 	}
 
 	// Verify reply has swapped ports: 443 -> 54321

@@ -31,4 +31,20 @@
     <string name="home_connecting_desc_root">Đang thiết lập Root Proxy…</string>
     <string name="home_disconnecting_desc_root">Đang dừng Root Proxy…</string>
     <string name="home_paused_trusted_short">Tạm dừng trên mạng tin cậy</string>
+
+    <string name="feature_ad_blocking">Chặn quảng cáo</string>
+    <string name="feature_tailscale">Tailscale</string>
+    <string name="feature_on">Đang bật</string>
+    <string name="feature_off">Đã tắt</string>
+    <string name="feature_ts_connected">Đã kết nối tailnet</string>
+    <string name="feature_ts_sign_in">Đăng nhập Tailscale</string>
+    <string name="feature_ts_error">Lỗi kết nối</string>
+    <string name="feature_tailnet_only">Tailscale đang bật · Chặn quảng cáo đã tắt</string>
+    <string name="feature_ad_disable">Tắt chặn quảng cáo</string>
+    <string name="feature_ad_enable">Bật chặn quảng cáo</string>
+    <string name="feature_ts_disable">Tắt Tailscale</string>
+    <string name="feature_ts_enable">Bật Tailscale</string>
+    <string name="feature_ts_excluded_apps">Ứng dụng được loại trừ khỏi VPN không thể truy cập tailnet. Hãy bỏ ứng dụng SSH khỏi danh sách ứng dụng được cho phép để kết nối.</string>
+    <string name="feature_ts_mode_incompatible">Hãy tắt Tailscale trước khi chọn chế độ Root hoặc WireGuard.</string>
+    <string name="tailscale_copied">Đã sao chép: %1$s</string>
 </resources>

@@ -6,20 +6,23 @@ import androidx.lifecycle.viewModelScope
 import app.pwhs.blockads.data.datastore.AppPreferences
 import app.pwhs.blockads.service.AdBlockVpnService
 import app.pwhs.blockads.service.ServiceController
+import app.pwhs.blockads.service.vpn.TailscaleRoutingPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -37,45 +40,22 @@ class TailscaleViewModel(
     private val _uiEffect = MutableSharedFlow<TailscaleUiEffect>()
     val uiEffect: SharedFlow<TailscaleUiEffect> = _uiEffect.asSharedFlow()
 
+    private var authJob: Job? = null
+    private var pendingAuthKey: String? = null
+    private var openedAuthUrl = ""
+    private val authUrlLock = Mutex()
+    private var pendingEnable = false
     private var pollJob: Job? = null
-    private var authEngine: tunnel.Engine? = null
-
     init {
-        loadPreferences()
-    }
-
-    private fun loadPreferences() {
         viewModelScope.launch {
             val enabled = appPrefs.tailscale.isEnabledSnapshot()
             val controlUrl = appPrefs.tailscale.getControlUrlSnapshot()
-            val authKey = appPrefs.tailscale.getAuthKeySnapshot()
-            val exitNodeId = appPrefs.tailscale.getExitNodeIdSnapshot()
-            val stateJson = appPrefs.tailscale.getStateJsonSnapshot()
-            val hasKeys = stateJson.contains("node_key") && stateJson.contains("machine_key")
-
-            _uiState.update {
-                it.copy(
-                    isEnabled = enabled,
-                    isLoggedIn = hasKeys,
-                    controlUrl = controlUrl,
-                    authKey = authKey,
-                    activeExitNodeId = exitNodeId,
-                    connectionState = if (enabled) "CONNECTING" else "DISCONNECTED"
-                )
-            }
-            if (enabled && hasKeys) {
-                val adapter = AdBlockVpnService.activeTunnelAdapter
-                if (adapter != null && !adapter.isTailscaleActive()) {
-                    adapter.configureTailscale(stateJson, controlUrl, authKey)
-                    if (exitNodeId != 0L) {
-                        adapter.setTailscaleExitNode(exitNodeId)
-                    }
-                    adapter.startTailscaleSession("blockads-android")
-                }
-                startStatusPolling()
-            } else if (hasKeys) {
-                startStatusPolling()
-            }
+            _uiState.update { it.copy(
+                isEnabled = enabled,
+                controlUrl = controlUrl,
+                connectionState = if (enabled) "CONNECTING" else "DISCONNECTED"
+            ) }
+            startStatusPolling()
         }
     }
 
@@ -88,130 +68,97 @@ class TailscaleViewModel(
             is TailscaleUiIntent.SelectExitNode -> selectExitNode(intent.nodeId)
             is TailscaleUiIntent.RefreshStatus -> viewModelScope.launch { pollStatusOnce() }
             is TailscaleUiIntent.Logout -> logout()
+            is TailscaleUiIntent.VpnPermissionResult -> {
+                val key = pendingAuthKey
+                val enable = pendingEnable
+                pendingAuthKey = null
+                pendingEnable = false
+                if (intent.granted && enable) {
+                    toggleTailscale(true)
+                } else if (intent.granted && key != null) authenticate(key)
+                else _uiState.update { it.copy(isLoading = false, errorMessage = "VPN permission is required.") }
+            }
         }
     }
 
     private fun toggleTailscale(enabled: Boolean) {
-        viewModelScope.launch {
-            appPrefs.tailscale.setEnabled(enabled)
-            val stateJson = appPrefs.tailscale.getStateJsonSnapshot()
-            val hasKeys = stateJson.contains("node_key") && stateJson.contains("machine_key")
-
-            _uiState.update {
-                it.copy(
-                    isEnabled = enabled,
-                    connectionState = if (enabled) "CONNECTING" else "DISCONNECTED"
-                )
-            }
+        viewModelScope.launch(Dispatchers.IO) {
             if (enabled) {
-                if (!hasKeys) {
-                    signInWithBrowser()
-                } else {
-                    val adapter = AdBlockVpnService.activeTunnelAdapter
-                    if (adapter != null) {
-                        val controlUrl = appPrefs.tailscale.getControlUrlSnapshot()
-                        val authKey = appPrefs.tailscale.getAuthKeySnapshot()
-                        adapter.configureTailscale(stateJson, controlUrl, authKey)
-                        val exitNodeId = appPrefs.tailscale.getExitNodeIdSnapshot()
-                        if (exitNodeId != 0L) {
-                            adapter.setTailscaleExitNode(exitNodeId)
-                        }
-                        adapter.startTailscaleSession("blockads-android")
-                    } else {
-                        ServiceController.requestStart(getApplication<Application>().applicationContext)
-                    }
-                    startStatusPolling()
+                if (!checkRoutingCompatibility()) return@launch
+                val permissionIntent = android.net.VpnService.prepare(getApplication())
+                if (permissionIntent != null) {
+                    pendingEnable = true
+                    _uiEffect.emit(TailscaleUiEffect.RequestVpnPermission(permissionIntent))
+                    return@launch
                 }
-            } else {
-                pollJob?.cancel()
-                val adapter = AdBlockVpnService.activeTunnelAdapter
-                adapter?.stopTailscale()
-                _uiState.update { it.copy(connectionState = "DISCONNECTED") }
             }
+            appPrefs.tailscale.setEnabled(enabled)
+            _uiState.update { it.copy(isEnabled = enabled, connectionState = if (enabled) "CONNECTING" else "DISCONNECTED") }
+            syncFeatures()
+            startStatusPolling()
         }
     }
 
-    private fun signInWithBrowser() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true, errorMessage = "") }
-            try {
-                val stateJson = appPrefs.tailscale.getStateJsonSnapshot()
-                val controlUrl = appPrefs.tailscale.getControlUrlSnapshot()
-                val authKey = appPrefs.tailscale.getAuthKeySnapshot()
-
-                val engine = tunnel.Tunnel.newEngine()
-                authEngine = engine
-                val updatedState = engine.configureTailscale(stateJson, controlUrl, authKey)
-                if (updatedState.isNotEmpty() && updatedState != "{}") {
-                    appPrefs.tailscale.setStateJson(updatedState)
-                }
-
-                val authUrl = engine.startTailscaleAuth("blockads-android")
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        authUrl = authUrl,
-                        connectionState = if (authUrl.isNotEmpty()) "NEEDS_AUTH" else "CONNECTED"
-                    )
-                }
-
-                if (authUrl.isNotEmpty()) {
-                    _uiEffect.emit(TailscaleUiEffect.OpenBrowser(authUrl))
-                }
-                startStatusPolling()
-            } catch (e: Exception) {
-                Timber.e(e, "Tailscale browser sign-in failed")
-                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Sign-in error") }
-            }
+    private fun syncFeatures() {
+        val context = getApplication<Application>()
+        val intent = android.content.Intent(context, AdBlockVpnService::class.java).apply {
+            action = AdBlockVpnService.ACTION_SYNC_FEATURES
         }
+        androidx.core.content.ContextCompat.startForegroundService(context, intent)
     }
 
-    private fun signInWithAuthKey(key: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true, errorMessage = "", authKey = key) }
+    private suspend fun checkRoutingCompatibility(): Boolean {
+        val supported = TailscaleRoutingPolicy.supports(
+            appPrefs.getRoutingModeSnapshot(), appPrefs.getActiveProxyTypeSnapshot()
+        )
+        if (!supported) {
+            _uiState.update { it.copy(isLoading = false, connectionState = "ERROR",
+                errorMessage = TailscaleRoutingPolicy.INCOMPATIBLE_MESSAGE) }
+            _uiEffect.emit(TailscaleUiEffect.ShowSnackbar(TailscaleRoutingPolicy.INCOMPATIBLE_MESSAGE))
+        }
+        return supported
+    }
+
+    private fun signInWithBrowser() = authenticate("")
+
+    private fun signInWithAuthKey(key: String) = authenticate(key)
+
+    private fun authenticate(key: String) {
+        authJob?.cancel()
+        authJob = viewModelScope.launch(Dispatchers.IO) {
+            if (!checkRoutingCompatibility()) return@launch
+            val permissionIntent = android.net.VpnService.prepare(getApplication())
+            if (permissionIntent != null) {
+                pendingAuthKey = key
+                _uiEffect.emit(TailscaleUiEffect.RequestVpnPermission(permissionIntent))
+                return@launch
+            }
+            _uiState.update { it.copy(isLoading = true, errorMessage = "", authKey = "") }
             try {
-                appPrefs.tailscale.setAuthKey(key)
-                val stateJson = appPrefs.tailscale.getStateJsonSnapshot()
-                val controlUrl = appPrefs.tailscale.getControlUrlSnapshot()
-
-                val engine = tunnel.Tunnel.newEngine()
-                authEngine = engine
-                val updatedState = engine.configureTailscale(stateJson, controlUrl, key)
-                if (updatedState.isNotEmpty() && updatedState != "{}") {
-                    appPrefs.tailscale.setStateJson(updatedState)
-                }
-
-                val authUrl = engine.startTailscaleAuth("blockads-android")
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        authUrl = authUrl,
-                        connectionState = if (authUrl.isNotEmpty()) "NEEDS_AUTH" else "CONNECTED"
-                    )
-                }
-
-                if (authUrl.isEmpty()) {
-                    val activeState = engine.tailscaleState.takeIf { it.isNotEmpty() && it != "{}" }
-                    engine.stopTailscale()
-                    authEngine = null
-                    if (activeState != null) {
-                        appPrefs.tailscale.setStateJson(activeState)
+                appPrefs.tailscale.setEnabled(true)
+                syncFeatures()
+                val adapter = kotlinx.coroutines.withTimeout(30_000) {
+                    var active = AdBlockVpnService.activeTunnelAdapter
+                    while (active == null || !active.isTailscaleActive() || !active.isEngineRunning()) {
+                        delay(100)
+                        active = AdBlockVpnService.activeTunnelAdapter
                     }
-                    appPrefs.tailscale.setEnabled(true)
-                    _uiState.update { it.copy(isEnabled = true, isLoggedIn = true) }
-                    _uiEffect.emit(TailscaleUiEffect.ShowSnackbar("Tailscale authorized!"))
-                    val adapter = AdBlockVpnService.activeTunnelAdapter
-                    if (adapter != null && activeState != null) {
-                        adapter.configureTailscale(activeState, controlUrl, key)
-                        adapter.startTailscaleSession("blockads-android")
-                    } else {
-                        ServiceController.requestStart(getApplication<Application>().applicationContext)
-                    }
+                    active
                 }
+                adapter.configureTailscale(
+                    appPrefs.tailscale.getStateJsonSnapshot(),
+                    appPrefs.tailscale.getControlUrlSnapshot(),
+                    key
+                )
+                val authUrl = adapter.startTailscaleAuth("blockads-android")
+                _uiState.update { it.copy(isEnabled = true, isLoading = false, authUrl = authUrl,
+                    connectionState = if (authUrl.isNotEmpty()) "NEEDS_AUTH" else "CONNECTING") }
+                openAuthUrlOnce(authUrl)
                 startStatusPolling()
-            } catch (e: Exception) {
-                Timber.e(e, "Tailscale auth-key sign-in failed")
-                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Auth error") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = "Unable to authenticate. Start the VPN and try again.") }
             }
         }
     }
@@ -225,27 +172,24 @@ class TailscaleViewModel(
 
     private fun selectExitNode(nodeId: Long) {
         viewModelScope.launch {
-            appPrefs.tailscale.setExitNodeId(nodeId)
-            _uiState.update { it.copy(activeExitNodeId = nodeId) }
-            val adapter = AdBlockVpnService.activeTunnelAdapter
-            if (adapter != null) {
-                adapter.setTailscaleExitNode(nodeId)
-            } else {
-                ServiceController.requestRestart(getApplication())
+            if (nodeId != 0L) {
+                _uiEffect.emit(TailscaleUiEffect.ShowSnackbar("Exit nodes are not supported by this connection."))
             }
+            appPrefs.tailscale.setExitNodeId(0L)
+            _uiState.update { it.copy(activeExitNodeId = 0L) }
         }
     }
 
     private fun logout() {
         viewModelScope.launch {
+            authJob?.cancelAndJoin()
+            pendingAuthKey = null
+            pendingEnable = false
+            openedAuthUrl = ""
             pollJob?.cancel()
-            authEngine?.stopTailscale()
-            authEngine = null
+            appPrefs.tailscale.logout()
             AdBlockVpnService.activeTunnelAdapter?.stopTailscale()
-            appPrefs.tailscale.setEnabled(false)
-            appPrefs.tailscale.setStateJson("")
-            appPrefs.tailscale.setAuthKey("")
-            appPrefs.tailscale.setExitNodeId(0L)
+            syncFeatures()
 
             _uiState.update {
                 TailscaleUiState(
@@ -253,6 +197,15 @@ class TailscaleViewModel(
                     isLoggedIn = false,
                     connectionState = "DISCONNECTED"
                 )
+            }
+        }
+    }
+
+    private suspend fun openAuthUrlOnce(url: String) {
+        authUrlLock.withLock {
+            if (url.isNotEmpty() && url != openedAuthUrl) {
+                openedAuthUrl = url
+                _uiEffect.emit(TailscaleUiEffect.OpenBrowser(url))
             }
         }
     }
@@ -269,27 +222,25 @@ class TailscaleViewModel(
 
     private suspend fun pollStatusOnce() = withContext(Dispatchers.IO) {
         try {
-            // When actively authenticating via authEngine, poll authEngine first.
-            // Otherwise, query active VPN tunnel adapter.
-            val statusJson = if (authEngine != null) {
-                val s = authEngine?.tailscaleStatus ?: ""
-                if (s.isNotEmpty() && s != "{}") s else AdBlockVpnService.activeTunnelAdapter?.getTailscaleStatus() ?: ""
-            } else {
-                AdBlockVpnService.activeTunnelAdapter?.getTailscaleStatus() ?: ""
-            }
+            val enabled = appPrefs.tailscale.isEnabledSnapshot()
+            _uiState.update { it.copy(isEnabled = enabled) }
+            val statusJson = AdBlockVpnService.activeTunnelAdapter?.getTailscaleStatus() ?: "{\"state\":\"DISCONNECTED\"}"
 
             if (statusJson.isNotEmpty() && statusJson != "{}") {
                 parseAndApplyStatus(statusJson)
             }
         } catch (e: Exception) {
-            Timber.e(e, "Error polling status")
+            Timber.w("Unable to read Tailscale status")
         }
     }
 
-    private fun parseAndApplyStatus(json: String) {
+    private suspend fun parseAndApplyStatus(json: String) {
         try {
             val obj = JSONObject(json)
             val state = obj.optString("state", "DISCONNECTED")
+            val authUrl = obj.optString("auth_url", "")
+            val errorMessage = obj.optString("error", "")
+            if (state == "NEEDS_AUTH" || state == "AUTHENTICATING") openAuthUrlOnce(authUrl)
             val ipsList = mutableListOf<String>()
             val ipsArr = obj.optJSONArray("tailscale_ips")
             if (ipsArr != null) {
@@ -343,48 +294,19 @@ class TailscaleViewModel(
             _uiState.update {
                 it.copy(
                     connectionState = state,
-                    isLoggedIn = it.isLoggedIn || isNowConnected,
-                    selfIp = ipsList.firstOrNull() ?: it.selfIp,
-                    magicDnsName = dnsName.ifEmpty { it.magicDnsName },
-                    peers = peersList,
-                    exitNodes = exitList
+                    authUrl = authUrl,
+                    errorMessage = errorMessage,
+                    isLoggedIn = if (state == "NEEDS_AUTH") false else it.isLoggedIn || isNowConnected,
+                    selfIp = ipsList.firstOrNull().orEmpty(),
+                    magicDnsName = dnsName,
+                    // Go builds these from a map (random order each poll); sort so the list stays put.
+                    peers = peersList.sortedWith(compareBy({ it.name.lowercase() }, { it.id })),
+                    exitNodes = exitList.sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
                 )
             }
 
-            if (isNowConnected && authEngine != null) {
-                viewModelScope.launch {
-                    val engine = authEngine
-                    authEngine = null
-                    val activeState = engine?.tailscaleState?.takeIf { it.isNotEmpty() && it != "{}" }
-                    engine?.stopTailscale()
-                    if (activeState != null) {
-                        appPrefs.tailscale.setStateJson(activeState)
-                    }
-                    appPrefs.tailscale.setEnabled(true)
-                    _uiState.update { it.copy(isEnabled = true, isLoggedIn = true) }
-                    val adapter = AdBlockVpnService.activeTunnelAdapter
-                    if (adapter != null) {
-                        val stateToUse = activeState ?: appPrefs.tailscale.getStateJsonSnapshot()
-                        val controlUrl = appPrefs.tailscale.getControlUrlSnapshot()
-                        val authKey = appPrefs.tailscale.getAuthKeySnapshot()
-                        adapter.configureTailscale(stateToUse, controlUrl, authKey)
-                        val exitNodeId = appPrefs.tailscale.getExitNodeIdSnapshot()
-                        if (exitNodeId != 0L) {
-                            adapter.setTailscaleExitNode(exitNodeId)
-                        }
-                        adapter.startTailscaleSession("blockads-android")
-                    } else {
-                        ServiceController.requestStart(getApplication<Application>().applicationContext)
-                    }
-                }
-            }
         } catch (_: Exception) {
         }
     }
 
-    override fun onCleared() {
-        super.onCleared()
-        authEngine?.stopTailscale()
-        authEngine = null
-    }
 }

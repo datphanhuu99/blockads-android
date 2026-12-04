@@ -127,11 +127,11 @@ func (e *Engine) startTcpStackParallel() error {
 		// Phase D path — MITM handler applies the full filtering flow.
 		stack.SetTcpHandler(newMitmTcpHandler(certMgr, filter, e, uidr, protectFn))
 		// Drop browser QUIC so HTTP/3 can't bypass the TCP-TLS MITM.
-		stack.SetUdpHandler(newMitmUdpHandler(filter, uidr, e.quicDrop.Load, newProtectedUdpHandler(uidr, protectFn)))
+		stack.SetUdpHandler(newMitmUdpHandler(filter, uidr, func() bool { return e.IsFilteringEnabled() && e.quicDrop.Load() }, newProtectedUdpHandler(uidr, protectFn)))
 		logf("TcpIpStack: MITM handler registered (TCP + QUIC-suppressing UDP)")
 	} else {
 		// Phase C default — direct-dial passthrough, no MITM.
-		stack.SetTcpHandler(newProtectedTcpHandler(uidr, protectFn))
+		stack.SetTcpHandler(newFullPassthroughTcpHandler(e, uidr, protectFn))
 		stack.SetUdpHandler(newProtectedUdpHandler(uidr, protectFn))
 	}
 
@@ -367,8 +367,12 @@ func (e *Engine) SetAdPathPatterns(patternsCsv string) {
 // ── AdBlockChecker implementation ────────────────────────────────────────────
 // IsDomainBlocked satisfies the AdBlockChecker interface used by the MITM
 // proxy.  It replicates the exact same blocking pipeline used for DNS queries:
-//   CustomRule(allow override) → SecurityTrie → AdTrie → Kotlin DomainChecker.
+//
+//	CustomRule(allow override) → SecurityTrie → AdTrie → Kotlin DomainChecker.
 func (e *Engine) IsDomainBlocked(host string) bool {
+	if !e.IsFilteringEnabled() {
+		return false
+	}
 	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {
 		return false
@@ -470,4 +474,3 @@ func (e *Engine) LogConnection(flow mitm.FlowID, protocol int) {
 func (e *Engine) SetModulesConfig(jsonStr string) error {
 	return SetModulesConfigJSON(jsonStr)
 }
-

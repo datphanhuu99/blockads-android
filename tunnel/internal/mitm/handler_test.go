@@ -83,7 +83,7 @@ func TestMitmTcpHandlerEarlyGates(t *testing.T) {
 	}{
 		{"unspecified", "0.0.0.0", 443, false, 0},
 		{"dot port", "93.184.216.34", 853, false, 1},
-		{"virtual dns v4", "100.64.100.1", 443, false, 1},
+		{"virtual dns v4", "198.18.0.1", 443, false, 1},
 		{"virtual dns v6", "fd00::1", 80, false, 1},
 		{"doh ip", "8.8.8.8", 443, true, 1},
 	} {

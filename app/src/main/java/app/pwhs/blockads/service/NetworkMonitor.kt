@@ -1,10 +1,14 @@
 package app.pwhs.blockads.service
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.PowerManager
 import timber.log.Timber
 
 /**
@@ -24,6 +28,27 @@ class NetworkMonitor(
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private var isRegistered = false
+    private val appContext = context.applicationContext
+
+    /**
+     * Waking from screen-off/Doze fires no ConnectivityManager callback when the network is
+     * unchanged, but NAT mappings and Tailscale/DNS sockets may already be dead. Treat wake-up
+     * as a network change so the engine rebinds (netmon InjectEvent) and reloads DNS.
+     */
+    private val wakeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            val woke = when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> true
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED ->
+                    (ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                        ?.isDeviceIdleMode == false
+                else -> false
+            }
+            if (!woke) return
+            Timber.d("Device woke (${intent.action}) - refreshing network binding")
+            onNetworkActiveChanged?.invoke(connectivityManager.activeNetwork)
+        }
+    }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -69,9 +94,23 @@ class NetworkMonitor(
 
             connectivityManager.registerNetworkCallback(networkRequest, networkCallback)
             isRegistered = true
+            registerWakeReceiver()
             Timber.d("Network monitoring started")
         } catch (e: Exception) {
             Timber.e("Failed to register network callback: $e")
+        }
+    }
+
+    private fun registerWakeReceiver() {
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            }
+            // Protected system broadcasts; RECEIVER_EXPORTED flag not required for them.
+            appContext.registerReceiver(wakeReceiver, filter)
+        } catch (e: Exception) {
+            Timber.w("Failed to register wake receiver: $e")
         }
     }
 
@@ -84,6 +123,7 @@ class NetworkMonitor(
         try {
             connectivityManager.unregisterNetworkCallback(networkCallback)
             isRegistered = false
+            runCatching { appContext.unregisterReceiver(wakeReceiver) }
             Timber.d("Network monitoring stopped")
         } catch (e: Exception) {
             Timber.d("Failed to unregister network callback: $e")

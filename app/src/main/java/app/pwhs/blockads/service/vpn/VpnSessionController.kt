@@ -93,6 +93,8 @@ class VpnSessionController(
         if (s != VpnState.RUNNING && s != VpnState.STARTING) return
 
         Timber.d("Restarting VPN to apply new settings")
+        startJob?.cancel()
+        startJob = null
         restartJob?.cancel()
         restartJob = scope.launch(ioDispatcher) {
             tearDownForRestart()

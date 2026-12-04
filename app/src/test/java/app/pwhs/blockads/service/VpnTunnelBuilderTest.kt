@@ -5,6 +5,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import app.pwhs.blockads.data.datastore.AppPreferences
+import app.pwhs.blockads.data.datastore.prefs.TailscalePreferences
 import app.pwhs.blockads.data.entities.WireGuardConfig
 import app.pwhs.blockads.data.entities.WireGuardInterface
 import app.pwhs.blockads.data.entities.WireGuardPeer
@@ -35,7 +36,12 @@ class VpnTunnelBuilderTest {
     private var wgJson: String? = null
     private var excludeLan = false
     private var allowAppBypass = false
+    private var tailnetEnabled = false
+    private val tailscalePrefs: TailscalePreferences = mockk {
+        coEvery { isEnabledSnapshot() } answers { tailnetEnabled }
+    }
     private val prefs: AppPreferences = mockk {
+        every { tailscale } returns tailscalePrefs
         coEvery { getRoutingModeSnapshot() } answers { this@VpnTunnelBuilderTest.routingMode }
         coEvery { getWgConfigJsonSnapshot() } answers { wgJson }
         coEvery { getActiveProxyTypeSnapshot() } returns AppPreferences.PROXY_TYPE_WIREGUARD
@@ -99,6 +105,23 @@ class VpnTunnelBuilderTest {
     private fun establish(vararg whitelist: String) = VpnTunnelBuilder(service, prefs).establish(whitelist.toSet())
 
     @Test
+    fun `tailnet capture includes both families and records reusable routes`() {
+        tailnetEnabled = true
+        excludeLan = true
+        val builder = VpnTunnelBuilder(service, prefs)
+        assertTrue(builder.establish(emptySet()) is TunnelResult.Success)
+        assertTrue(builder.capturesTailnet)
+        assertTrue("100.64.0.0/10" in routes)
+        assertTrue("fd7a:115c:a1e0::/48" in routes)
+        assertTrue("::/0" in routes)
+        assertTrue(routes.none { it.startsWith("-") })
+        assertTrue("198.18.0.2/32" in addresses)
+        tailnetEnabled = false
+        assertTrue(builder.establish(emptySet()) is TunnelResult.Success)
+        assertTrue(!builder.capturesTailnet)
+    }
+
+    @Test
     fun `revoked permission is reported before building anything`() {
         every { VpnService.prepare(any()) } returns android.content.Intent()
         assertEquals(TunnelResult.PermissionRevoked, establish())
@@ -111,7 +134,7 @@ class VpnTunnelBuilderTest {
         assertEquals("", result.resolvedWgConfigJson)
         assertEquals(listOf("BlockAds"), sessions)
         assertEquals(1350, mtu)
-        assertTrue(routes.containsAll(listOf("0.0.0.0/0", "::/0", "100.64.100.1/32", "fd00::1/128")))
+        assertTrue(routes.containsAll(listOf("0.0.0.0/0", "::/0", "198.18.0.1/32", "fd00::1/128")))
         assertEquals(listOf("com.bank", "app.pwhs.blockads"), disallowed)
         assertEquals(false, bypass)
     }
@@ -132,7 +155,7 @@ class VpnTunnelBuilderTest {
 
         assertEquals(listOf("BlockAds WireGuard"), sessions)
         assertEquals(1280, mtu)
-        assertTrue(addresses.containsAll(listOf("10.8.0.2/24", "fd00:8::2/128", "100.64.100.2/32")))
+        assertTrue(addresses.containsAll(listOf("10.8.0.2/24", "fd00:8::2/128", "198.18.0.2/32")))
         assertTrue(routes.containsAll(listOf("0.0.0.0/0", "::/0")))
         assertEquals(false, bypass)
         assertEquals("203.0.113.5:51820", WireGuardConfig.fromJson(result.resolvedWgConfigJson).peers.single().endpoint)
@@ -171,7 +194,7 @@ class VpnTunnelBuilderTest {
         }
         assertTrue(establish() is TunnelResult.Success)
         assertEquals(1, attempts)
-        assertTrue("100.64.100.1/32" in routes)
+        assertTrue("198.18.0.1/32" in routes)
     }
 
     @Test

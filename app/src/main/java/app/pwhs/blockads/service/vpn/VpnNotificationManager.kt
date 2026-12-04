@@ -71,7 +71,9 @@ class VpnNotificationManager(private val context: Context) {
         maxRetries: Int,
         vpnStartTime: Long,
         todayBlockedCount: Int,
-        isPhysicalNetworkLost: Boolean = false
+        isPhysicalNetworkLost: Boolean = false,
+        adBlockingEnabled: Boolean = true,
+        tailscaleEnabled: Boolean = false
     ): Notification {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -82,7 +84,7 @@ class VpnNotificationManager(private val context: Context) {
         )
 
         val stopIntent = Intent(context, AdBlockVpnService::class.java).apply {
-            action = AdBlockVpnService.ACTION_STOP
+            action = if (adBlockingEnabled) AdBlockVpnService.ACTION_STOP else AdBlockVpnService.ACTION_START
         }
         val stopPendingIntent = PendingIntent.getService(
             context, 1, stopIntent,
@@ -96,21 +98,6 @@ class VpnNotificationManager(private val context: Context) {
             context, 4, pauseIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        val retryIntent = Intent(context, AdBlockVpnService::class.java).apply {
-            action = AdBlockVpnService.ACTION_RESTART
-        }
-        val retryPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(
-                context, 5, retryIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        } else {
-            PendingIntent.getService(
-                context, 5, retryIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, CHANNEL_ID)
@@ -126,6 +113,7 @@ class VpnNotificationManager(private val context: Context) {
             isReconnecting -> context.getString(R.string.vpn_notification_reconnecting)
             retryCount > 0 -> context.getString(R.string.vpn_notification_retrying)
             isConnecting && connectingPhase.isNotEmpty() -> context.getString(R.string.status_connecting)
+            !adBlockingEnabled && tailscaleEnabled -> context.getString(R.string.feature_tailscale)
             else -> context.getString(R.string.vpn_notification_title)
         }
 
@@ -140,6 +128,7 @@ class VpnNotificationManager(private val context: Context) {
                 maxRetries
             )
             isConnecting && connectingPhase.isNotEmpty() -> connectingPhase
+            isRunning && !adBlockingEnabled -> context.getString(R.string.feature_tailnet_only)
             isRunning -> {
                 val uptimeStr = formatUptime(System.currentTimeMillis() - vpnStartTime)
                 context.getString(R.string.vpn_notification_stats_today, todayBlockedCount, uptimeStr)
@@ -154,34 +143,32 @@ class VpnNotificationManager(private val context: Context) {
             .setOngoing(true)
             .setContentIntent(pendingIntent)
 
-        if (isStopping) {
-            // No action buttons while stopping
-        } else if (isPhysicalNetworkLost) {
-            builder.addAction(
-                Notification.Action.Builder(
-                    null, context.getString(R.string.vpn_notification_action_stop), stopPendingIntent
-                ).build()
-            )
-        } else if (isReconnecting || retryCount > 0) {
-            builder.addAction(
-                Notification.Action.Builder(
+        if (!isStopping) {
+            builder.addAction(Notification.Action.Builder(
+                null, context.getString(if (adBlockingEnabled) R.string.feature_ad_disable else R.string.feature_ad_enable),
+                stopPendingIntent
+            ).build())
+            if (isReconnecting || retryCount > 0) {
+                val retryPendingIntent = PendingIntent.getService(context, 5,
+                    Intent(context, AdBlockVpnService::class.java).apply {
+                        action = AdBlockVpnService.ACTION_RESTART
+                    }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                builder.addAction(Notification.Action.Builder(
                     null, context.getString(R.string.vpn_notification_action_retry), retryPendingIntent
-                ).build()
-            ).addAction(
-                Notification.Action.Builder(
-                    null, context.getString(R.string.vpn_notification_action_stop), stopPendingIntent
-                ).build()
-            )
-        } else {
-            builder.addAction(
-                Notification.Action.Builder(
+                ).build())
+            } else if (adBlockingEnabled && !isPhysicalNetworkLost) {
+                builder.addAction(Notification.Action.Builder(
                     null, context.getString(R.string.vpn_notification_action_pause), pausePendingIntent
-                ).build()
-            ).addAction(
-                Notification.Action.Builder(
-                    null, context.getString(R.string.vpn_notification_action_stop), stopPendingIntent
-                ).build()
-            )
+                ).build())
+            }
+            val tailscaleIntent = PendingIntent.getService(context, 6,
+                Intent(context, AdBlockVpnService::class.java).apply {
+                    action = AdBlockVpnService.ACTION_TOGGLE_TAILSCALE
+                }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(Notification.Action.Builder(
+                null, context.getString(if (tailscaleEnabled) R.string.feature_ts_disable else R.string.feature_ts_enable),
+                tailscaleIntent
+            ).build())
         }
 
         return builder.build()

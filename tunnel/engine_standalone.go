@@ -9,6 +9,10 @@ import (
 )
 
 func (e *Engine) standaloneBlock(w dns.ResponseWriter, r *dns.Msg, blockedBy, appName string, startTime time.Time) {
+	if !e.IsFilteringEnabled() {
+		e.serveDNS(w, r, appName)
+		return
+	}
 	m := new(dns.Msg)
 	m.SetReply(r)
 
@@ -66,12 +70,12 @@ func (e *Engine) standaloneForward(w dns.ResponseWriter, r *dns.Msg, appName str
 		return
 	}
 
-	if isUpstreamBlocked(respRaw) {
+	if e.IsFilteringEnabled() && isUpstreamBlocked(respRaw) {
 		e.totalQueries.Add(1)
 		e.blockedQueries.Add(1)
 		elapsed := time.Since(startTime).Milliseconds()
 		e.notifyLog(strings.TrimSuffix(r.Question[0].Name, "."), true, r.Question[0].Qtype, elapsed, appName, "", "upstream_dns")
-	} else if rMatcher := e.rulesetMatcher.Load(); rMatcher != nil && checkMsgAnswerRuleset(&respMsg, rMatcher) != "" {
+	} else if rMatcher := e.rulesetMatcher.Load(); e.IsFilteringEnabled() && rMatcher != nil && checkMsgAnswerRuleset(&respMsg, rMatcher) != "" {
 		matchedRule := checkMsgAnswerRuleset(&respMsg, rMatcher)
 		e.standaloneBlock(w, r, "ruleset:"+matchedRule, appName, startTime)
 		return

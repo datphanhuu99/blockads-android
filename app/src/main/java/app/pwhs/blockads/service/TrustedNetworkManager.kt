@@ -17,6 +17,7 @@ import app.pwhs.blockads.data.datastore.AppPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -90,7 +91,7 @@ class TrustedNetworkManager(
                     val trusted = appPrefs.getTrustedSsidsSnapshot()
                     if (!featureOn || trusted.isEmpty()) {
                         if (appPrefs.getPausedByTrustedSnapshot() &&
-                            !(AdBlockVpnService.isRunning || RootProxyService.isRunning)
+                            !((AdBlockVpnService.isRunning && appPrefs.adBlockingEnabled.first()) || RootProxyService.isRunning)
                         ) {
                             appPrefs.setPausedByTrusted(false)
                             cancelPausedNotification()
@@ -101,7 +102,7 @@ class TrustedNetworkManager(
 
                     val ssid = currentSsid(context)
                     val onTrusted = ssid != null && ssid in trusted
-                    val running = AdBlockVpnService.isRunning || RootProxyService.isRunning
+                    val running = (AdBlockVpnService.isRunning && appPrefs.adBlockingEnabled.first()) || RootProxyService.isRunning
                     val pausedByUs = appPrefs.getPausedByTrustedSnapshot()
                     Timber.d("TrustedNet evaluate: ssid=$ssid trusted=$trusted onTrusted=$onTrusted running=$running pausedByUs=$pausedByUs")
 

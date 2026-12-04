@@ -132,6 +132,13 @@ type AdBlockChecker interface {
 
 type adBlockChecker = AdBlockChecker
 
+func filteringEnabled(blocker adBlockChecker) bool {
+	if toggle, ok := blocker.(interface{ IsFilteringEnabled() bool }); ok {
+		return toggle.IsFilteringEnabled()
+	}
+	return true
+}
+
 // requestAcceptsHTML returns true when the request's Accept header
 // explicitly includes text/html — i.e., the client is requesting an
 // HTML document, not a subresource. Used to decide when to strip

@@ -32,10 +32,13 @@ class VpnNotificationManagerTest {
         startTime: Long = System.currentTimeMillis(),
         blocked: Int = 0,
         networkLost: Boolean = false,
+        adBlocking: Boolean = true,
+        tailscale: Boolean = false,
     ) = manager.buildForegroundNotification(
         state = VpnState.RUNNING, isConnecting = isConnecting, isReconnecting = isReconnecting,
         isStopping = isStopping, isRunning = isRunning, connectingPhase = phase, retryCount = retryCount,
         maxRetries = 5, vpnStartTime = startTime, todayBlockedCount = blocked, isPhysicalNetworkLost = networkLost,
+        adBlockingEnabled = adBlocking, tailscaleEnabled = tailscale,
     )
 
     private val Notification.title get() = extras.getCharSequence(Notification.EXTRA_TITLE).toString()
@@ -56,8 +59,18 @@ class VpnNotificationManagerTest {
         val n = build(isRunning = true, blocked = 12, startTime = System.currentTimeMillis() - 3_725_000)
         assertEquals(s(R.string.vpn_notification_title), n.title)
         assertEquals(s(R.string.vpn_notification_stats_today, 12, "1:02:05"), n.text)
-        assertEquals(listOf(s(R.string.vpn_notification_action_pause), s(R.string.vpn_notification_action_stop)), n.actionTitles)
+        assertEquals(listOf(s(R.string.feature_ad_disable), s(R.string.vpn_notification_action_pause), s(R.string.feature_ts_enable)), n.actionTitles)
         assertTrue(n.flags and Notification.FLAG_ONGOING_EVENT != 0)
+    }
+
+    @Test
+    fun `tailnet only offers enable filtering and independent tailnet stop`() {
+        val n = build(isRunning = true, adBlocking = false, tailscale = true)
+        assertEquals(s(R.string.feature_tailscale), n.title)
+        assertEquals(s(R.string.feature_tailnet_only), n.text)
+        assertEquals(listOf(s(R.string.feature_ad_enable), s(R.string.feature_ts_disable)), n.actionTitles)
+        val actions = n.actions.map { shadowOf(it.actionIntent).savedIntent.action }
+        assertEquals(listOf(AdBlockVpnService.ACTION_START, AdBlockVpnService.ACTION_TOGGLE_TAILSCALE), actions)
     }
 
     @Test
@@ -79,7 +92,7 @@ class VpnNotificationManagerTest {
         val n = build(networkLost = true, isReconnecting = true)
         assertEquals(s(R.string.vpn_notification_no_internet_title), n.title)
         assertEquals(s(R.string.vpn_notification_no_internet_text), n.text)
-        assertEquals(listOf(s(R.string.vpn_notification_action_stop)), n.actionTitles)
+        assertEquals(listOf(s(R.string.feature_ad_disable), s(R.string.vpn_notification_action_retry), s(R.string.feature_ts_enable)), n.actionTitles)
     }
 
     @Test
@@ -88,7 +101,7 @@ class VpnNotificationManagerTest {
         val n = build(isReconnecting = true)
         assertEquals(s(R.string.vpn_notification_reconnecting), n.title)
         assertEquals(s(R.string.vpn_notification_reconnecting_text), n.text)
-        assertEquals(listOf(s(R.string.vpn_notification_action_retry), s(R.string.vpn_notification_action_stop)), n.actionTitles)
+        assertEquals(listOf(s(R.string.feature_ad_disable), s(R.string.vpn_notification_action_retry), s(R.string.feature_ts_enable)), n.actionTitles)
     }
 
     @Test

@@ -116,6 +116,17 @@ android {
         }
         debug {
             // Debug build shares standard applicationId for unified testing and deployment
+            // Fixed dev keystore (gitignored) so every rebuild — including throwaway docker
+            // containers — has the same signature and installs over the previous build.
+            val devKeystore = rootProject.file("dev-signing/dev.keystore")
+            if (devKeystore.exists()) {
+                signingConfig = signingConfigs.maybeCreate("dev").apply {
+                    storeFile = devKeystore
+                    storePassword = "android"
+                    keyAlias = "androiddebugkey"
+                    keyPassword = "android"
+                }
+            }
         }
     }
 

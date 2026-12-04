@@ -181,6 +181,11 @@ class SettingsViewModel(
     private suspend fun applyRoutingMode(mode: String) {
         val oldMode = appPrefs.routingMode.first()
         if (oldMode == mode) return
+        if (appPrefs.tailscale.isEnabledSnapshot() &&
+            !app.pwhs.blockads.service.vpn.TailscaleRoutingPolicy.supports(mode, appPrefs.getActiveProxyTypeSnapshot())) {
+            _events.toast(R.string.feature_ts_mode_incompatible)
+            return
+        }
 
         appPrefs.setRoutingMode(mode)
         val context = getApplication<Application>().applicationContext

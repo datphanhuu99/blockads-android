@@ -59,6 +59,17 @@ fun AdvancedSection(
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = dividerColor)
 
+                // Tailscale (embedded tailnet access)
+                SettingItem(
+                    iconPainter = painterResource(R.drawable.ic_nav_proxy),
+                    iconTint = Color(0xFF7C3AED),
+                    title = "Tailscale",
+                    desc = "Truy cập mạng tailnet, MagicDNS (chế độ Direct VPN)",
+                    onClick = onNavigateToTailscale
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = dividerColor)
+
                 // 3. Root Proxy
                 SettingsToggleItem(
                     iconPainter = painterResource(R.drawable.ic_settings_root_proxy),

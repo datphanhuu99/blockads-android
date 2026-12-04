@@ -109,7 +109,10 @@ func (i *DnsInterceptor) Run(tunFile *os.File) {
 			if i.engine != nil {
 				isDoH = i.engine.IsDoHBlockingEnabled()
 			}
-			action := classifyNonDNSPacket(buf, n, isDoH)
+			action := packetActionForward
+			if i.engine == nil || i.engine.IsFilteringEnabled() {
+				action = classifyNonDNSPacket(buf, n, isDoH)
+			}
 			switch action {
 			case packetActionReset:
 				if rst := buildTCPReset(buf, n); rst != nil && tunFile != nil {

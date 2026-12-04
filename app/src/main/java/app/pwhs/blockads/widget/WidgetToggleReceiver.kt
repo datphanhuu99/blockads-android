@@ -43,8 +43,9 @@ class WidgetToggleReceiver : BroadcastReceiver() {
     }
 
     private suspend fun toggleVpn(context: Context) {
-        // Stop logic: evaluate running status of both services
-        if (AdBlockVpnService.isRunning || RootProxyService.isRunning) {
+        val appPrefs = AppPreferences(context)
+        val filtering = appPrefs.adBlockingEnabled.first()
+        if ((AdBlockVpnService.isRunning && filtering) || RootProxyService.isRunning) {
             // Stop AdBlockVpnService if running
             if (AdBlockVpnService.isRunning) {
                 val stopIntent = Intent(context, AdBlockVpnService::class.java).apply {
@@ -61,7 +62,6 @@ class WidgetToggleReceiver : BroadcastReceiver() {
                 context.startService(stopIntent)
             }
         } else {
-            val appPrefs = AppPreferences(context)
             val routingMode = appPrefs.routingMode.first()
             val isRootMode = routingMode == AppPreferences.ROUTING_MODE_ROOT
 

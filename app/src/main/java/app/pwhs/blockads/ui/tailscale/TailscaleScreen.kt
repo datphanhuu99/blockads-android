@@ -1,9 +1,8 @@
 package app.pwhs.blockads.ui.tailscale
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -52,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,10 +62,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pwhs.blockads.R
+import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,22 +80,20 @@ fun TailscaleScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.processIntent(TailscaleUiIntent.VpnPermissionResult(result.resultCode == android.app.Activity.RESULT_OK))
+    }
 
     LaunchedEffect(Unit) {
         viewModel.uiEffect.collect { effect ->
             when (effect) {
+                is TailscaleUiEffect.RequestVpnPermission -> permissionLauncher.launch(effect.intent)
                 is TailscaleUiEffect.OpenBrowser -> {
-                    try {
-                        val customTabs = androidx.browser.customtabs.CustomTabsIntent.Builder()
-                            .setShowTitle(true)
-                            .build()
-                        customTabs.launchUrl(context, Uri.parse(effect.url))
-                    } catch (e: Exception) {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(effect.url)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                    }
+                    openTailscaleBrowser(context, effect.url)?.let { snackbarHostState.showSnackbar(it) }
                 }
                 is TailscaleUiEffect.ShowSnackbar -> {
                     snackbarHostState.showSnackbar(effect.message)
@@ -145,6 +146,10 @@ fun TailscaleScreen(
                 }
             }
 
+            item {
+                Text(stringResource(R.string.feature_ts_excluded_apps),
+                    style = MaterialTheme.typography.bodySmall)
+            }
             if (uiState.isLoggedIn) {
                 item {
                     TailscaleStatusCard(
@@ -172,14 +177,10 @@ fun TailscaleScreen(
                         authUrl = uiState.authUrl,
                         onOpenUrl = {
                             if (uiState.authUrl.isNotEmpty()) {
-                                try {
-                                    val customTabs = androidx.browser.customtabs.CustomTabsIntent.Builder()
-                                        .setShowTitle(true)
-                                        .build()
-                                    customTabs.launchUrl(context, Uri.parse(uiState.authUrl))
-                                } catch (e: Exception) {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uiState.authUrl))
-                                    context.startActivity(intent)
+                                scope.launch {
+                                    openTailscaleBrowser(context, uiState.authUrl)?.let {
+                                        snackbarHostState.showSnackbar(it)
+                                    }
                                 }
                             }
                         }
@@ -272,7 +273,7 @@ private fun TailscaleStatusCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(
+                CopyableText(
                     text = uiState.selfIp,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
@@ -286,7 +287,7 @@ private fun TailscaleStatusCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(
+                CopyableText(
                     text = uiState.magicDnsName,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -406,12 +407,13 @@ private fun TailscaleSignInCard(
                         onValueChange = { authKeyInput = it },
                         label = { Text(stringResource(R.string.tailscale_auth_key_label)) },
                         placeholder = { Text(stringResource(R.string.tailscale_auth_key_hint)) },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     Button(
-                        onClick = { onSignInAuthKey(authKeyInput) },
+                        onClick = { onSignInAuthKey(authKeyInput); authKeyInput = "" },
                         enabled = authKeyInput.isNotBlank() && !uiState.isLoading,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -443,16 +445,18 @@ private fun TailscalePeerItem(peer: TailscalePeer) {
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
+                CopyableText(
                     text = peer.name,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-                Text(
-                    text = peer.ips.firstOrNull() ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                peer.ips.forEach { ip ->
+                    CopyableText(
+                        text = ip,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Box(
                 modifier = Modifier
@@ -461,6 +465,42 @@ private fun TailscalePeerItem(peer: TailscalePeer) {
                     .background(if (peer.online) Color(0xFF22C55E) else Color.Gray)
             )
         }
+    }
+}
+
+/** Text that copies itself to the clipboard on tap (Tailscale IPs / MagicDNS names). */
+@Composable
+private fun CopyableText(
+    text: String,
+    style: TextStyle,
+    fontWeight: FontWeight? = null,
+    color: Color = Color.Unspecified,
+) {
+    val context = LocalContext.current
+    val copiedMsg = stringResource(R.string.tailscale_copied, text)
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .clickable {
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("tailscale", text))
+                // Android 13+ shows its own clipboard confirmation.
+                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+                    android.widget.Toast.makeText(context, copiedMsg, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = text, style = style, fontWeight = fontWeight, color = color)
+        Spacer(modifier = Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Default.ContentCopy,
+            contentDescription = copiedMsg,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp)
+        )
     }
 }
 

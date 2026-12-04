@@ -1,8 +1,9 @@
 package tunnel
 
 import (
-	"net"
-	"strings"
+	"encoding/json"
+	"fmt"
+	"runtime/debug"
 
 	"github.com/nqmgaming/blockads-tunnel/internal/tailscale"
 )
@@ -10,14 +11,16 @@ import (
 // ConfigureTailscale initializes or loads Tailscale state with optional authKey and controlURL.
 // Returns the updated state JSON string to be saved by Kotlin DataStore.
 func (e *Engine) ConfigureTailscale(stateJSON, controlURL, authKey string) string {
+	defer e.recoverTailscale("ConfigureTailscale")
 	var st *tailscale.State
 	var err error
 
 	if stateJSON != "" {
-		st, err = tailscale.StateFromJSON(stateJSON)
+		st = &tailscale.State{}
+		err = json.Unmarshal([]byte(stateJSON), st)
 	}
 	if err != nil || st == nil {
-		st, err = tailscale.NewState(controlURL)
+		st = &tailscale.State{ControlURL: controlURL}
 		if err != nil {
 			logf("[Tailscale] failed to create state: %v", err)
 			return "{}"
@@ -27,21 +30,27 @@ func (e *Engine) ConfigureTailscale(stateJSON, controlURL, authKey string) strin
 	if controlURL != "" {
 		st.ControlURL = controlURL
 	}
+	st.AuthKey = ""
 	if authKey != "" {
 		st.AuthKey = authKey
 	}
 
-	mgr := tailscale.NewManager(st, e.protectFn)
+	e.mu.Lock()
+	protectFn, directory := e.protectFn, e.tailscaleDirectory
+	e.mu.Unlock()
+	mgr := tailscale.NewManager(st, protectFn)
+	mgr.SetDirectory(directory)
 	if old := e.tsManager.Swap(mgr); old != nil {
 		old.Stop()
 	}
-	logf("[Tailscale] manager configured (control: %s)", st.ControlURL)
-	return st.ToJSON()
+	logf("[Tailscale] manager configured")
+	return mgr.GetStateJSON()
 }
 
 // StartTailscaleAuth initiates machine registration with the control plane.
 // Returns AuthURL (if user needs to sign in via browser) or empty string on immediate success.
 func (e *Engine) StartTailscaleAuth(hostname string) string {
+	defer e.recoverTailscale("StartTailscaleAuth")
 	mgr := e.tsManager.Load()
 	if mgr == nil {
 		logf("[Tailscale] cannot auth: manager not configured")
@@ -49,20 +58,26 @@ func (e *Engine) StartTailscaleAuth(hostname string) string {
 	}
 	authURL, err := mgr.StartAuth("", "", hostname)
 	if err != nil {
-		logf("[Tailscale] auth error: %v", err)
+		mgr.ReportError(err)
 		return ""
 	}
 	if authURL != "" {
-		logf("[Tailscale] interactive login required: %s", authURL)
+		logf("[Tailscale] interactive login required")
 		return authURL
 	}
-	logf("[Tailscale] machine authorized, starting map session")
+	logf("[Tailscale] session starting")
 	_ = mgr.StartSession(hostname)
 	return ""
 }
 
 // StartTailscaleSession connects to /machine/map and starts receiving network updates.
-func (e *Engine) StartTailscaleSession(hostname string) error {
+func (e *Engine) StartTailscaleSession(hostname string) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("Tailscale session panic")
+			e.tailscaleFailure("StartTailscaleSession", v)
+		}
+	}()
 	mgr := e.tsManager.Load()
 	if mgr == nil {
 		return nil
@@ -72,6 +87,7 @@ func (e *Engine) StartTailscaleSession(hostname string) error {
 
 // StopTailscale stops the Tailscale session and disconnects.
 func (e *Engine) StopTailscale() {
+	defer e.recoverTailscale("StopTailscale")
 	if mgr := e.tsManager.Swap(nil); mgr != nil {
 		mgr.Stop()
 		logf("[Tailscale] stopped")
@@ -80,6 +96,7 @@ func (e *Engine) StopTailscale() {
 
 // GetTailscaleStatus returns the current connection status as a JSON string for the UI.
 func (e *Engine) GetTailscaleStatus() string {
+	defer e.recoverTailscale("GetTailscaleStatus")
 	mgr := e.tsManager.Load()
 	if mgr == nil {
 		return `{"state":"DISCONNECTED"}`
@@ -89,6 +106,7 @@ func (e *Engine) GetTailscaleStatus() string {
 
 // GetTailscaleState returns the serialized cryptographic state.
 func (e *Engine) GetTailscaleState() string {
+	defer e.recoverTailscale("GetTailscaleState")
 	mgr := e.tsManager.Load()
 	if mgr == nil {
 		return "{}"
@@ -98,32 +116,70 @@ func (e *Engine) GetTailscaleState() string {
 
 // SetTailscaleExitNode sets the active exit node peer ID (0 to disable).
 func (e *Engine) SetTailscaleExitNode(nodeID int64) {
+	defer e.recoverTailscale("SetTailscaleExitNode")
 	if mgr := e.tsManager.Load(); mgr != nil {
 		mgr.SetExitNode(nodeID)
-		logf("[Tailscale] active exit node set to: %d", nodeID)
 	}
 }
 
 // IsTailscaleActive returns true if Tailscale is active and configured.
 func (e *Engine) IsTailscaleActive() bool {
+	defer e.recoverTailscale("IsTailscaleActive")
 	return e.tsManager.Load() != nil
 }
 
-// resolveTailscaleMagicDNS checks if domain resolves to a Tailscale peer IP.
-func (e *Engine) resolveTailscaleMagicDNS(domain string) net.IP {
-	mgr := e.tsManager.Load()
-	if mgr == nil {
-		return nil
+// SetTailscaleSocketProtector installs the VPN underlay protection before login.
+func (e *Engine) SetTailscaleSocketProtector(protector SocketProtector) {
+	defer e.recoverTailscale("SetTailscaleSocketProtector")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if protector != nil {
+		e.protectFn = func(fd int) bool { return protector.Protect(fd) }
 	}
-	clean := strings.ToLower(strings.TrimSuffix(domain, "."))
-	return mgr.ResolveMagicDNS(clean)
+	if mgr := e.tsManager.Load(); mgr != nil {
+		mgr.SetProtectFn(e.protectFn)
+	}
 }
 
-// matchTailscalePeer checks if IP belongs to any known Tailscale peer.
-func (e *Engine) matchTailscalePeer(ip net.IP) bool {
+// ConfigureTailscaleDirectory sets private storage for upstream runtime metadata.
+func (e *Engine) ConfigureTailscaleDirectory(path string) {
+	defer e.recoverTailscale("ConfigureTailscaleDirectory")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.tailscaleDirectory = path
+}
+
+// UpdateTailscaleInterfaces installs Android-provided interfaces before tsnet starts.
+func (e *Engine) UpdateTailscaleInterfaces(description, defaultRoute string) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("Tailscale interface update panic")
+			e.tailscaleFailure("UpdateTailscaleInterfaces", v)
+		}
+	}()
+	if err := tailscale.UpdateInterfaces(description, defaultRoute); err != nil {
+		return err
+	}
+	if mgr := e.tsManager.Load(); mgr != nil {
+		mgr.NetworkChanged()
+	}
+	return nil
+}
+
+func (e *Engine) recoverTailscale(operation string) {
+	if value := recover(); value != nil {
+		e.tailscaleFailure(operation, value)
+	}
+}
+
+func (e *Engine) tailscaleFailure(operation string, value any) {
 	mgr := e.tsManager.Load()
 	if mgr == nil {
-		return false
+		mgr = tailscale.NewManager(&tailscale.State{}, nil)
+		e.tsManager.CompareAndSwap(nil, mgr)
+		mgr = e.tsManager.Load()
 	}
-	return mgr.MatchPeer(ip) != nil
+	mgr.ReportError(fmt.Errorf("%s panic: %v", operation, value))
+	// Stack has no argument values; panic text is redacted by Manager.
+	logf("[Tailscale] recovered panic stack: %s", debug.Stack())
 }

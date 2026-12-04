@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 class VpnSecurityPreferences(private val dataStore: DataStore<Preferences>) {
 
     companion object {
+        val KEY_AD_BLOCKING_ENABLED = booleanPreferencesKey("ad_blocking_enabled")
         val KEY_VPN_ENABLED = booleanPreferencesKey("vpn_enabled")
         val KEY_AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
         val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
@@ -56,6 +57,7 @@ class VpnSecurityPreferences(private val dataStore: DataStore<Preferences>) {
         const val PREFERRED_IP_IPV6 = "ipv6"
 
         fun reset(prefs: MutablePreferences) {
+            prefs.remove(KEY_AD_BLOCKING_ENABLED)
             prefs.remove(KEY_AUTO_RECONNECT)
             prefs.remove(KEY_WHITELISTED_APPS)
             prefs.remove(KEY_DAILY_SUMMARY_ENABLED)
@@ -98,6 +100,12 @@ class VpnSecurityPreferences(private val dataStore: DataStore<Preferences>) {
 
     val vpnRevokedByAnotherApp: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_VPN_REVOKED_BY_ANOTHER_APP] ?: false
+    }
+
+    val adBlockingEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_AD_BLOCKING_ENABLED] ?: true }
+
+    suspend fun setAdBlockingEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_AD_BLOCKING_ENABLED] = enabled }
     }
 
     val vpnEnabled: Flow<Boolean> = dataStore.data.map { prefs ->

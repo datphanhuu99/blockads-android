@@ -15,7 +15,7 @@ import (
 // local asset host. A dynamic cert is minted and the handshake is
 // completed; the served body is produced entirely from in-memory
 // cosmetic CSS without any upstream dial.
-func serveLocalAssetTLS(conn net.Conn, clientReader io.Reader, certMgr *CertManager, hostname string) {
+func serveLocalAssetTLS(conn net.Conn, clientReader io.Reader, certMgr *CertManager, hostname string, blockers ...adBlockChecker) {
 	tlsCfg := certMgr.GetDynamicTLSConfigForHost(hostname)
 	clientTLS := tls.Server(&peekReplayConn{Conn: conn, r: clientReader}, tlsCfg)
 	if err := clientTLS.Handshake(); err != nil {
@@ -29,7 +29,7 @@ func serveLocalAssetTLS(conn net.Conn, clientReader io.Reader, certMgr *CertMana
 		if err != nil {
 			return
 		}
-		resp := ServeLocalAsset(req)
+		resp := serveFilteringAsset(req, blockers...)
 		if err := resp.Write(clientTLS); err != nil {
 			return
 		}
@@ -42,14 +42,14 @@ func serveLocalAssetTLS(conn net.Conn, clientReader io.Reader, certMgr *CertMana
 // serveLocalAssetPlaintext answers an HTTP (no TLS) request targeting
 // the local asset host. Kept for symmetry; normally the local asset
 // host is only accessed via HTTPS links.
-func serveLocalAssetPlaintext(conn net.Conn, clientReader io.Reader) {
+func serveLocalAssetPlaintext(conn net.Conn, clientReader io.Reader, blockers ...adBlockChecker) {
 	rb := bufio.NewReader(clientReader)
 	for {
 		req, err := http.ReadRequest(rb)
 		if err != nil {
 			return
 		}
-		resp := ServeLocalAsset(req)
+		resp := serveFilteringAsset(req, blockers...)
 		if err := resp.Write(conn); err != nil {
 			return
 		}
@@ -177,7 +177,7 @@ func relayHTTPFlow(clientConn, serverConn net.Conn, hostname string, filter *Mit
 
 		reqHost := normalizeHost(req.Host)
 
-		if handled, resp := pipeline.ExecuteRequest(reqHost, req); handled && resp != nil {
+		if handled, resp := executeFilteredRequest(pipeline, blocker, reqHost, req); handled && resp != nil {
 			if err := resp.Write(clientConn); err != nil {
 				return
 			}
@@ -187,13 +187,14 @@ func relayHTTPFlow(clientConn, serverConn net.Conn, hostname string, filter *Mit
 			continue
 		}
 
-		if requestAcceptsHTML(req) {
-			req.Header.Del("Accept-Encoding")
-		} else if ae := req.Header.Get("Accept-Encoding"); ae != "" {
-			req.Header.Set("Accept-Encoding", "gzip, deflate")
+		if filteringEnabled(blocker) {
+			if requestAcceptsHTML(req) {
+				req.Header.Del("Accept-Encoding")
+			} else if ae := req.Header.Get("Accept-Encoding"); ae != "" {
+				req.Header.Set("Accept-Encoding", "gzip, deflate")
+			}
+			SanitizeRequest(req, hostname)
 		}
-
-		SanitizeRequest(req, hostname)
 
 		if err := req.Write(serverConn); err != nil {
 			return
@@ -221,10 +222,11 @@ func relayHTTPFlow(clientConn, serverConn net.Conn, hostname string, filter *Mit
 			return
 		}
 
-		pipeline.ExecuteResponse(reqHost, req, resp)
-
-		if ShouldInjectHTML(resp.Header.Get("Content-Type")) && canInjectResponse(req, resp) {
-			wrapResponseForInjection(resp)
+		if filteringEnabled(blocker) {
+			pipeline.ExecuteResponse(reqHost, req, resp)
+			if ShouldInjectHTML(resp.Header.Get("Content-Type")) && canInjectResponse(req, resp) {
+				wrapResponseForInjection(resp)
+			}
 		}
 		if err := resp.Write(clientConn); err != nil {
 			resp.Body.Close()
@@ -236,6 +238,13 @@ func relayHTTPFlow(clientConn, serverConn net.Conn, hostname string, filter *Mit
 			return
 		}
 	}
+}
+
+func executeFilteredRequest(p *InterceptorPipeline, blocker adBlockChecker, host string, req *http.Request) (bool, *http.Response) {
+	if !filteringEnabled(blocker) {
+		return false, nil
+	}
+	return p.ExecuteRequest(host, req)
 }
 
 func canInjectResponse(req *http.Request, resp *http.Response) bool {

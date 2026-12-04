@@ -33,7 +33,7 @@ func (e *Engine) serveDNS(w dns.ResponseWriter, r *dns.Msg, appOverride string) 
 	// the RFC 5737 / RFC 3849 documentation range so the browser can SYN
 	// to it and have the packet enter our TUN (must run before Preferred
 	// IP Type filtering so local.pwhs.app always resolves).
-	if domain == LocalAssetHost {
+	if e.IsFilteringEnabled() && domain == LocalAssetHost {
 		m := new(dns.Msg)
 		m.SetReply(r)
 		if queryType == dns.TypeA {
@@ -45,39 +45,6 @@ func (e *Engine) serveDNS(w dns.ResponseWriter, r *dns.Msg, appOverride string) 
 		}
 		_ = w.WriteMsg(m)
 		e.totalQueries.Add(1)
-		return
-	}
-
-	// Preferred IP Type filtering:
-	// - "auto" (default): do nothing, resolve both IPv4 (A) and IPv6 (AAAA).
-	// - "ipv4": suppress AAAA queries so clients fall back to IPv4 (A records).
-	// - "ipv6": suppress A queries ONLY when the domain actually has an AAAA record,
-	//           so IPv4-only domains (e.g. vnexpress.net) still resolve via IPv4.
-	pref := e.getPreferredIPType()
-	if pref == "ipv4" && queryType == dns.TypeAAAA {
-		m := new(dns.Msg)
-		m.SetReply(r)
-		m.Rcode = dns.RcodeSuccess
-		_ = w.WriteMsg(m)
-		e.totalQueries.Add(1)
-		return
-	}
-
-	// Tailscale MagicDNS: resolve local Tailnet machine names directly with 0ms latency.
-	if ip := e.resolveTailscaleMagicDNS(domain); ip != nil {
-		m := new(dns.Msg)
-		m.SetReply(r)
-		m.Rcode = dns.RcodeSuccess
-		if queryType == dns.TypeA && ip.To4() != nil {
-			rr, _ := dns.NewRR(fmt.Sprintf("%s 300 IN A %s", r.Question[0].Name, ip.String()))
-			m.Answer = append(m.Answer, rr)
-		} else if queryType == dns.TypeAAAA && ip.To4() == nil {
-			rr, _ := dns.NewRR(fmt.Sprintf("%s 300 IN AAAA %s", r.Question[0].Name, ip.String()))
-			m.Answer = append(m.Answer, rr)
-		}
-		_ = w.WriteMsg(m)
-		e.totalQueries.Add(1)
-		e.notifyLog(domain, false, queryType, time.Since(startTime).Milliseconds(), appOverride, ip.String(), "tailscale_magicdns")
 		return
 	}
 
@@ -144,11 +111,46 @@ func (e *Engine) serveDNS(w dns.ResponseWriter, r *dns.Msg, appOverride string) 
 	}
 
 	// 0. Firewall (App Blocker) Check
-	if e.firewallChecker != nil && appName != "" && appName != "RootProxy" {
+	if e.IsFilteringEnabled() && e.firewallChecker != nil && appName != "" && appName != "RootProxy" {
 		if e.firewallChecker.ShouldBlock(appName) {
 			e.standaloneBlock(w, r, "firewall", appName, startTime)
 			return
 		}
+	}
+
+	if mgr := e.tsManager.Load(); e.IsFilteringEnabled() && mgr != nil && mgr.HandlesDNS(domain) && e.domainChecker != nil && e.domainChecker.HasCustomRule(domain) == 1 {
+		reason := e.domainChecker.GetBlockReason(domain)
+		if reason == "" {
+			reason = "custom"
+		}
+		e.standaloneBlock(w, r, reason, appName, startTime)
+		return
+	}
+
+	if reply, handled := e.resolveTailnetQuery(r); handled {
+		_ = w.WriteMsg(reply)
+		e.totalQueries.Add(1)
+		e.notifyLog(domain, false, queryType, time.Since(startTime).Milliseconds(), appName, "", "tailscale_magicdns")
+		return
+	}
+
+	if !e.IsFilteringEnabled() {
+		e.standaloneForward(w, r, appName, startTime)
+		return
+	}
+	// Preferred IP Type filtering:
+	// - "auto" (default): do nothing, resolve both IPv4 (A) and IPv6 (AAAA).
+	// - "ipv4": suppress AAAA queries so clients fall back to IPv4 (A records).
+	// - "ipv6": suppress A queries ONLY when the domain actually has an AAAA record,
+	//           so IPv4-only domains (e.g. vnexpress.net) still resolve via IPv4.
+	pref := e.getPreferredIPType()
+	if pref == "ipv4" && queryType == dns.TypeAAAA {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		m.Rcode = dns.RcodeSuccess
+		_ = w.WriteMsg(m)
+		e.totalQueries.Add(1)
+		return
 	}
 
 	// 1. Custom Rules Override

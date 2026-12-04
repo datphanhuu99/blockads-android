@@ -63,7 +63,7 @@ func classifyNonDNSPacket(packet []byte, length int, isDoHBlocking bool) packetA
 		return packetActionDrop
 	}
 
-	// 2. Destination is our virtual synthetic DNS IP (100.64.100.1 or fd00::1) on non-DNS port
+	// 2. Destination is our virtual synthetic DNS IP (198.18.0.1 or fd00::1) on non-DNS port
 	if isVirtualDnsIP(dstIP) {
 		if proto == 6 {
 			return packetActionReset

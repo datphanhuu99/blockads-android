@@ -58,14 +58,17 @@ func (kp *KeyPair) PublicHex(prefix string) string {
 
 // State holds the persistent cryptographic state and identity for a Tailscale node.
 type State struct {
-	MachineKeyHex string `json:"machine_key"`
-	NodeKeyHex    string `json:"node_key"`
-	DiscoKeyHex   string `json:"disco_key"`
-	NodeID        int64  `json:"node_id,omitempty"`
-	NodeName      string `json:"node_name,omitempty"`
-	ControlURL    string `json:"control_url,omitempty"`
-	TailscaleIPs  []string `json:"tailscale_ips,omitempty"`
-	AuthKey       string `json:"auth_key,omitempty"`
+	MagicDNSSuffix string            `json:"magic_dns_suffix,omitempty"`
+	AcceptedRoutes []string          `json:"accepted_routes,omitempty"`
+	OfficialState  map[string][]byte `json:"official_state,omitempty"`
+	MachineKeyHex  string            `json:"machine_key"`
+	NodeKeyHex     string            `json:"node_key"`
+	DiscoKeyHex    string            `json:"disco_key"`
+	NodeID         int64             `json:"node_id,omitempty"`
+	NodeName       string            `json:"node_name,omitempty"`
+	ControlURL     string            `json:"control_url,omitempty"`
+	TailscaleIPs   []string          `json:"tailscale_ips,omitempty"`
+	AuthKey        string            `json:"auth_key,omitempty"`
 
 	machineKey *KeyPair
 	nodeKey    *KeyPair

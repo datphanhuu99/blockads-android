@@ -36,4 +36,20 @@
     <string name="test_block_link" translatable="false">https://adblock.turtlecute.org/</string>
     <string name="home_disconnecting_desc">Stopping VPN connection…</string>
     <string name="home_disconnecting_desc_root">Stopping Root Proxy…</string>
+
+    <string name="feature_ad_blocking">Ad blocking</string>
+    <string name="feature_tailscale">Tailscale</string>
+    <string name="feature_on">On</string>
+    <string name="feature_off">Off</string>
+    <string name="feature_ts_connected">Connected to tailnet</string>
+    <string name="feature_ts_sign_in">Sign in to Tailscale</string>
+    <string name="feature_ts_error">Connection error</string>
+    <string name="feature_tailnet_only">Tailscale is on · Ad blocking is off</string>
+    <string name="feature_ad_disable">Turn off ad blocking</string>
+    <string name="feature_ad_enable">Turn on ad blocking</string>
+    <string name="feature_ts_disable">Turn off Tailscale</string>
+    <string name="feature_ts_enable">Turn on Tailscale</string>
+    <string name="feature_ts_excluded_apps">Apps excluded from the VPN cannot reach tailnet peers. Remove your SSH app from the app whitelist to connect.</string>
+    <string name="feature_ts_mode_incompatible">Turn off Tailscale before selecting Root or WireGuard mode.</string>
+    <string name="tailscale_copied">Copied: %1$s</string>
 </resources>

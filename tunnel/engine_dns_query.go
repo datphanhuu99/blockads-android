@@ -27,28 +27,12 @@ func (e *Engine) handleDNSQuery(queryInfo *DNSQueryInfo) {
 	// and have the packet enter our TUN. The userspace stack catches
 	// the flow and serves cosmetic.css from memory based on SNI. This
 	// replaces the legacy CONNECT-via-setHttpProxy path.
-	if domain == LocalAssetHost {
+	if e.IsFilteringEnabled() && domain == LocalAssetHost {
 		synthIP := localAssetSynthIP
 		if queryInfo.QueryType == dns.TypeAAAA {
 			synthIP = localAssetSynthIPv6
 		}
 		response := BuildRedirectResponse(queryInfo, synthIP)
-		e.writeToTUN(response)
-		e.totalQueries.Add(1)
-		return
-	}
-
-	pref := e.getPreferredIPType()
-	if pref == "ipv4" && queryInfo.QueryType == dns.TypeAAAA {
-		emptyResp := BuildRedirectResponse(queryInfo, nil)
-		e.writeToTUN(emptyResp)
-		e.totalQueries.Add(1)
-		return
-	}
-
-	// Tailscale MagicDNS: resolve local Tailnet machine names directly with 0ms latency.
-	if ip := e.resolveTailscaleMagicDNS(domain); ip != nil {
-		response := BuildRedirectResponse(queryInfo, ip)
 		e.writeToTUN(response)
 		e.totalQueries.Add(1)
 		return
@@ -66,11 +50,46 @@ func (e *Engine) handleDNSQuery(queryInfo *DNSQueryInfo) {
 	}
 
 	// Firewall check (per-app blocking via Kotlin callback)
-	if e.firewallChecker != nil && appName != "" {
+	if e.IsFilteringEnabled() && e.firewallChecker != nil && appName != "" {
 		if e.firewallChecker.ShouldBlock(appName) {
 			e.handleFirewallBlock(queryInfo, appName, startTime)
 			return
 		}
+	}
+
+	if mgr := e.tsManager.Load(); e.IsFilteringEnabled() && mgr != nil && mgr.HandlesDNS(domain) && e.domainChecker != nil && e.domainChecker.HasCustomRule(domain) == 1 {
+		reason := e.domainChecker.GetBlockReason(domain)
+		if reason == "" {
+			reason = "custom"
+		}
+		e.handleBlockedDomain(queryInfo, reason, appName, startTime)
+		return
+	}
+
+	var tailnetReq dns.Msg
+	if err := tailnetReq.Unpack(queryInfo.RawDNSPayload); err == nil {
+		if reply, handled := e.resolveTailnetQuery(&tailnetReq); handled {
+			raw, err := reply.Pack()
+			if err != nil {
+				e.writeToTUN(BuildServfailResponse(queryInfo))
+			} else {
+				e.writeToTUN(BuildForwardedResponse(queryInfo, raw))
+			}
+			e.totalQueries.Add(1)
+			return
+		}
+	}
+
+	if !e.IsFilteringEnabled() {
+		e.handleForward(queryInfo, appName, startTime)
+		return
+	}
+	pref := e.getPreferredIPType()
+	if pref == "ipv4" && queryInfo.QueryType == dns.TypeAAAA {
+		emptyResp := BuildRedirectResponse(queryInfo, nil)
+		e.writeToTUN(emptyResp)
+		e.totalQueries.Add(1)
+		return
 	}
 
 	// Split-DNS check: forward matching domains through WireGuard tunnel
@@ -256,6 +275,10 @@ func (e *Engine) handleSafeSearchRedirect(queryInfo *DNSQueryInfo, redirectDomai
 
 // handleFirewallBlock handles a DNS query blocked by the per-app firewall.
 func (e *Engine) handleFirewallBlock(queryInfo *DNSQueryInfo, appName string, startTime time.Time) {
+	if !e.IsFilteringEnabled() {
+		e.handleDNSQuery(queryInfo)
+		return
+	}
 	var response []byte
 	switch e.responseType {
 	case ResponseNXDomain:
@@ -277,6 +300,10 @@ func (e *Engine) handleFirewallBlock(queryInfo *DNSQueryInfo, appName string, st
 
 // handleBlockedDomain handles a blocked domain.
 func (e *Engine) handleBlockedDomain(queryInfo *DNSQueryInfo, blockedBy, appName string, startTime time.Time) {
+	if !e.IsFilteringEnabled() {
+		e.handleDNSQuery(queryInfo)
+		return
+	}
 	var response []byte
 	switch e.responseType {
 	case ResponseNXDomain:
@@ -320,7 +347,7 @@ func (e *Engine) handleForward(queryInfo *DNSQueryInfo, appName string, startTim
 	}
 
 	// Detect upstream DNS blocking (e.g., NextDNS/AdGuard DNS returning 0.0.0.0)
-	if isUpstreamBlocked(resp) {
+	if e.IsFilteringEnabled() && isUpstreamBlocked(resp) {
 		response := BuildForwardedResponse(queryInfo, resp)
 		e.writeToTUN(response)
 		e.totalQueries.Add(1)
@@ -333,7 +360,7 @@ func (e *Engine) handleForward(queryInfo *DNSQueryInfo, appName string, startTim
 	}
 
 	// Detect Ruleset IP blocking (IP-CIDR / GEOIP) on resolved IPs
-	if rMatcher := e.rulesetMatcher.Load(); rMatcher != nil {
+	if rMatcher := e.rulesetMatcher.Load(); e.IsFilteringEnabled() && rMatcher != nil {
 		if blocked, matchedRule := checkDNSResponseRuleset(resp, rMatcher); blocked {
 			e.handleBlockedDomain(queryInfo, "ruleset:"+matchedRule, appName, startTime)
 			return

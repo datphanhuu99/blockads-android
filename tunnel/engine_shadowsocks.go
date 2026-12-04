@@ -203,6 +203,9 @@ func (e *Engine) isProxyServer(targetIP net.IP, targetPort int) bool {
 // DialProxy attempts to dial target via active proxy (Shadowsocks, Trojan, VLESS) if active.
 // Returns (conn, true, err) if proxy handled it, or (nil, false, nil) if no proxy is active.
 func (e *Engine) DialProxy(targetIP net.IP, targetPort int) (net.Conn, bool, error) {
+	if !e.IsFilteringEnabled() {
+		return nil, false, nil
+	}
 	if e.isProxyServer(targetIP, targetPort) {
 		logf("[Engine] DialProxy: skipped dial to proxy server itself (%s:%d)", targetIP, targetPort)
 		return nil, false, nil
@@ -217,5 +220,3 @@ func (e *Engine) DialProxy(targetIP net.IP, targetPort int) (net.Conn, bool, err
 	}
 	return nil, false, nil
 }
-
-
