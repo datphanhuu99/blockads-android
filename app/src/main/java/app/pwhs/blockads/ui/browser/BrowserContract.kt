@@ -14,7 +14,8 @@ data class BrowserUiState(
     val adBlockEnabled: Boolean = true,
     val popupBlockEnabled: Boolean = true,
     val blockedCount: Int = 0,
-    val isIncognito: Boolean = true,
+    val isIncognito: Boolean = false,
+    val autoplayNext: Boolean = true,
     val showShortcuts: Boolean = false,
     val ruleVersion: Long = 1L,
     val ruleDomainsCount: Int = 0,
@@ -38,6 +39,8 @@ sealed interface BrowserUiIntent {
     data object TogglePopupBlock : BrowserUiIntent
     data object ToggleShortcuts : BrowserUiIntent
     data object ClearData : BrowserUiIntent
+    data object TogglePrivateMode : BrowserUiIntent
+    data object ToggleAutoplayNext : BrowserUiIntent
     data class UpdateProgress(val progress: Int) : BrowserUiIntent
     data class PageStarted(val url: String) : BrowserUiIntent
     data class PageFinished(val url: String, val title: String) : BrowserUiIntent

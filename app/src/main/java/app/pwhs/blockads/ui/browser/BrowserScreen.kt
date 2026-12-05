@@ -173,6 +173,13 @@ fun BrowserScreen(
         if (!uiState.isLoading) isRefreshing = false
     }
 
+    // The page's window is reset on every full load, so re-send the autoplay flag each time.
+    LaunchedEffect(webViewInstance, uiState.autoplayNext, uiState.isLoading) {
+        webViewInstance?.evaluateJavascript(
+            "window.__blockads_autoplay_next = ${uiState.autoplayNext};", null
+        )
+    }
+
     LaunchedEffect(uiState.showShortcuts) {
         if (uiState.showShortcuts) {
             isVideoPlaying = false
@@ -411,6 +418,10 @@ fun BrowserScreen(
         popupBlockEnabled = uiState.popupBlockEnabled,
         isDesktopMode = uiState.isDesktopMode,
         isAutoPipEnabled = isAutoPipEnabled,
+        isPrivateMode = uiState.isIncognito,
+        isAutoplayNext = uiState.autoplayNext,
+        onTogglePrivateMode = { viewModel.processIntent(BrowserUiIntent.TogglePrivateMode) },
+        onToggleAutoplayNext = { viewModel.processIntent(BrowserUiIntent.ToggleAutoplayNext) },
         ruleVersion = uiState.ruleVersion,
         ruleDomainsCount = uiState.ruleDomainsCount,
         isCheckingRuleUpdates = uiState.isCheckingRuleUpdates,

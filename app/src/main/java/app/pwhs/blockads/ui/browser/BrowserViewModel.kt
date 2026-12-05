@@ -46,7 +46,20 @@ class BrowserViewModel(
     private val _uiEffect = Channel<BrowserUiEffect>(Channel.BUFFERED)
     val uiEffect = _uiEffect.receiveAsFlow()
 
+    private val browserPrefs =
+        application.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+
     init {
+        val privateMode = browserPrefs.getBoolean(KEY_PRIVATE_MODE, false)
+        _uiState.update {
+            it.copy(
+                isIncognito = privateMode,
+                autoplayNext = browserPrefs.getBoolean(KEY_AUTOPLAY_NEXT, true),
+            )
+        }
+        // A private session that was killed (not finished) never reached onCleared.
+        if (privateMode) clearSessionData()
+
         viewModelScope.launch {
             ruleRepository.currentRules.collect { pkg ->
                 _uiState.update {
@@ -111,6 +124,16 @@ class BrowserViewModel(
             }
             is BrowserUiIntent.ToggleShortcuts -> {
                 _uiState.update { it.copy(showShortcuts = !it.showShortcuts) }
+            }
+            is BrowserUiIntent.TogglePrivateMode -> {
+                val enabled = !_uiState.value.isIncognito
+                browserPrefs.edit().putBoolean(KEY_PRIVATE_MODE, enabled).apply()
+                _uiState.update { it.copy(isIncognito = enabled) }
+            }
+            is BrowserUiIntent.ToggleAutoplayNext -> {
+                val enabled = !_uiState.value.autoplayNext
+                browserPrefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, enabled).apply()
+                _uiState.update { it.copy(autoplayNext = enabled) }
             }
             is BrowserUiIntent.ClearData -> {
                 clearBrowsingData()
@@ -291,9 +314,23 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        // Auto-clean incognito cookies on session end
+        // Private mode: drop cookies + site storage (logins, YouTube history/prefs) on close.
+        // Normal mode: persist cookies so the user stays logged in.
         if (_uiState.value.isIncognito) {
-            CookieManager.getInstance().removeAllCookies(null)
+            clearSessionData()
+        } else {
+            CookieManager.getInstance().flush()
         }
+    }
+
+    private fun clearSessionData() {
+        CookieManager.getInstance().removeAllCookies(null)
+        android.webkit.WebStorage.getInstance().deleteAllData()
+    }
+
+    companion object {
+        const val PREFS_NAME = "browser_settings"
+        const val KEY_PRIVATE_MODE = "private_mode"
+        const val KEY_AUTOPLAY_NEXT = "autoplay_next"
     }
 }

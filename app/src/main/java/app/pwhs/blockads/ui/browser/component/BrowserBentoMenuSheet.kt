@@ -29,6 +29,9 @@ import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +56,8 @@ fun BrowserBentoMenuSheet(
     popupBlockEnabled: Boolean = true,
     isDesktopMode: Boolean,
     isAutoPipEnabled: Boolean = true,
+    isPrivateMode: Boolean = false,
+    isAutoplayNext: Boolean = true,
     ruleVersion: Long,
     ruleDomainsCount: Int,
     isCheckingRuleUpdates: Boolean,
@@ -61,6 +66,8 @@ fun BrowserBentoMenuSheet(
     onTogglePopupBlock: () -> Unit = {},
     onToggleDesktopMode: () -> Unit,
     onToggleAutoPip: () -> Unit = {},
+    onTogglePrivateMode: () -> Unit = {},
+    onToggleAutoplayNext: () -> Unit = {},
     onEnterPip: () -> Unit,
     onClearData: () -> Unit,
     onOpenExternal: () -> Unit,
@@ -172,6 +179,30 @@ fun BrowserBentoMenuSheet(
                 checked = isAutoPipEnabled,
                 onCheckedChange = { onToggleAutoPip() },
                 activeColor = Color(0xFFD946EF),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Autoplay next video when the current one ends
+            BentoToggleCard(
+                title = stringResource(R.string.browser_autoplay_next_title),
+                subtitle = if (isAutoplayNext) stringResource(R.string.browser_autoplay_next_on)
+                else stringResource(R.string.browser_autoplay_next_off),
+                icon = Icons.Default.SkipNext,
+                checked = isAutoplayNext,
+                onCheckedChange = { onToggleAutoplayNext() },
+                activeColor = Color(0xFFF97316),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Private mode: whether cookies/history survive closing the browser
+            BentoToggleCard(
+                title = stringResource(R.string.browser_private_mode_title),
+                subtitle = if (isPrivateMode) stringResource(R.string.browser_private_mode_on)
+                else stringResource(R.string.browser_private_mode_off),
+                icon = if (isPrivateMode) Icons.Default.VisibilityOff else Icons.Default.History,
+                checked = isPrivateMode,
+                onCheckedChange = { onTogglePrivateMode() },
+                activeColor = Color(0xFF64748B),
                 modifier = Modifier.fillMaxWidth()
             )
 

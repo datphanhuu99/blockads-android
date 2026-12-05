@@ -90,4 +90,10 @@
     <string name="element_rules_empty_normal_desc">Khi duyệt web, mở menu và chọn \"Chặn phần tử trang\" để chọn và ẩn bất kỳ quảng cáo hoặc phần tử nào.</string>
     <string name="element_rules_toast_deleted">Đã xóa quy tắc</string>
     <string name="element_rules_toast_deleted_all">Đã xóa tất cả quy tắc của %1$s</string>
+    <string name="browser_autoplay_next_title">Tự phát video tiếp theo</string>
+    <string name="browser_autoplay_next_on">Hết video sẽ tự chuyển sang video tiếp theo</string>
+    <string name="browser_autoplay_next_off">Dừng khi hết video</string>
+    <string name="browser_private_mode_title">Chế độ riêng tư</string>
+    <string name="browser_private_mode_on">Đóng trình duyệt sẽ xoá cookie và lịch sử</string>
+    <string name="browser_private_mode_off">Giữ đăng nhập, lưu lịch sử</string>
 </resources>

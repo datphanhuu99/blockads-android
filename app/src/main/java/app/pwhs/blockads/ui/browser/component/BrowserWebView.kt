@@ -371,6 +371,24 @@ fun BrowserWebView(
                                 document.addEventListener('playing', function() { scheduleReport(0); }, true);
                                 document.addEventListener('pause', function() { scheduleReport(700); }, true);
                                 document.addEventListener('ended', function() { scheduleReport(0); }, true);
+                                // Autoplay next: if the site doesn't move on by itself within 3s
+                                // of a video ending (YouTube forgets its toggle without cookies,
+                                // and often won't advance in background/PiP), open the next video.
+                                document.addEventListener('ended', function(e) {
+                                    var v = e.target;
+                                    if (!window.__blockads_autoplay_next || !v || v.tagName !== 'VIDEO') return;
+                                    var startHref = location.href;
+                                    setTimeout(function() {
+                                        if (!window.__blockads_autoplay_next || location.href !== startHref) return;
+                                        var idRe = /[?&]v=([\w-]{11})/;
+                                        var cur = (startHref.match(idRe) || [])[1];
+                                        var links = document.querySelectorAll('a[href*="/watch?v="]');
+                                        for (var i = 0; i < links.length; i++) {
+                                            var m = links[i].href.match(idRe);
+                                            if (m && m[1] !== cur) { links[i].click(); return; }
+                                        }
+                                    }, 3000);
+                                }, true);
                                 document.addEventListener('timeupdate', function() {
                                     if (!window.__blockads_last_tu || Date.now() - window.__blockads_last_tu > 2500) {
                                         window.__blockads_last_tu = Date.now();

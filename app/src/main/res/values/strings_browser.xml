@@ -90,4 +90,10 @@
     <string name="element_rules_empty_normal_desc">While browsing, open the menu and choose \"Block Element\" to select and hide any ad or unwanted element.</string>
     <string name="element_rules_toast_deleted">Rule deleted</string>
     <string name="element_rules_toast_deleted_all">Deleted all rules for %1$s</string>
+    <string name="browser_autoplay_next_title">Autoplay next video</string>
+    <string name="browser_autoplay_next_on">Plays the next video when this one ends</string>
+    <string name="browser_autoplay_next_off">Stops when the video ends</string>
+    <string name="browser_private_mode_title">Private mode</string>
+    <string name="browser_private_mode_on">Cookies and history are cleared when you close the browser</string>
+    <string name="browser_private_mode_off">Stay signed in, keep history</string>
 </resources>
