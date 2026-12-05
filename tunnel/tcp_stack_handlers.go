@@ -105,10 +105,8 @@ func newProtectedUdpHandler(uidr UIDResolver, protectFn func(fd int) bool) UdpFl
 
 		logf("[TcpStack] UDP uid=%d %s ↔ %s", uid, flow.appIP, dst)
 
-		// No absolute deadline — rely on tun2socks' TCP keepalive
-		// (60s idle / 30s interval / 9 probes) to clean up stuck
-		// connections. Hard deadlines killed long-lived streams.
-		bidiCopyFlow(conn, remote)
+		// UDP has no FIN/keepalive: close on idle so flows don't leak.
+		relayUDPFlow(conn, remote, flow.serverPort)
 	}
 }
 
