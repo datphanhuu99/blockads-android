@@ -37,6 +37,7 @@ class BlockAdsApplication : Application() {
         
         // Plant File logging tree for all builds to allow log export
         Timber.plant(FileLoggingTree(this))
+        redirectGoStderr()
 
         // Schedule auto-update for filter lists after Koin is initialized
         val appPreferences: AppPreferences by inject()
@@ -71,5 +72,18 @@ class BlockAdsApplication : Application() {
 
         // Trusted Wi-Fi networks (#197): auto-pause/resume on SSID change.
         app.pwhs.blockads.service.TrustedNetworkManager(this, appPreferences).start()
+    }
+
+    /** Go engine logs only go to stderr, which Android discards — keep them in a file. */
+    private fun redirectGoStderr() {
+        runCatching {
+            val dir = java.io.File(cacheDir, "logs").apply { mkdirs() }
+            val file = java.io.File(dir, "go_stderr.txt")
+            if (file.length() > 5L * 1024 * 1024) {
+                file.renameTo(java.io.File(dir, "go_stderr_old.txt"))
+            }
+            val err = tunnel.Tunnel.redirectStderr(file.absolutePath)
+            if (err.isNotEmpty()) Timber.w("Go stderr redirect failed: $err")
+        }.onFailure { Timber.w(it, "Go stderr redirect failed") }
     }
 }

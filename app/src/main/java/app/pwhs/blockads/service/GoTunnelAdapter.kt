@@ -100,6 +100,19 @@ class GoTunnelAdapter(
         engine.setPreferredIPType(effective)
     }
 
+    /**
+     * Re-tests whether IPv6 really works on the physical network and re-applies the engine's
+     * IP preference if the verdict changed. Blocking network I/O — call from a background thread.
+     */
+    fun recheckUnderlayIpv6(protect: (java.net.Socket) -> Boolean) {
+        val before = UnderlayIpv6.reachable
+        val ok = UnderlayIpv6.probe(context, protect)
+        if (before != UnderlayIpv6.reachable) {
+            Timber.d("Underlay IPv6 connect test: ${if (ok) "OK" else "FAILED"}")
+        }
+        runCatching { applyEffectiveIpType() }
+    }
+
     fun setUseTcpStack(enabled: Boolean) = engine.setUseTcpStack(enabled)
 
     private fun setupDomainChecker() {

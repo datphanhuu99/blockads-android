@@ -35,14 +35,28 @@ class VpnConnectionSupervisor(
     private val onLinkPropertiesChanged: (LinkProperties?) -> Unit,
     private val onPhysicalNetworkLostChanged: (Boolean) -> Unit,
     private val onNetworkActiveChanged: (Network?) -> Unit,
-    private val onRequestRestart: () -> Unit
+    private val onRequestRestart: () -> Unit,
+    private val tunStatsProvider: () -> String? = { null },
+    private val recheckIpv6: () -> Unit = {},
 ) : VpnNetworkWatch {
+    private var ipv6RecheckJob: kotlinx.coroutines.Job? = null
+
+    /** Network changed: test IPv6 right away instead of waiting for the next probe tick. */
+    private fun scheduleIpv6Recheck() {
+        ipv6RecheckJob?.cancel()
+        ipv6RecheckJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            delay(IPV6_RECHECK_SETTLE_MS)
+            runCatching { recheckIpv6() }.onFailure { Timber.w(it, "IPv6 recheck failed") }
+        }
+    }
+
 
     companion object {
         private const val NETWORK_STABILIZATION_DELAY_MS = 2000L
         private const val BATTERY_CHECK_INTERVAL_MS = 5 * 60 * 1000L
         private const val NOTIFICATION_UPDATE_INTERVAL_MS = 30_000L
         private const val CONNECTION_PROBE_INTERVAL_MS = 60_000L
+        private const val IPV6_RECHECK_SETTLE_MS = 2_000L
     }
 
     override val networkAvailableFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -65,7 +79,10 @@ class VpnConnectionSupervisor(
                 Timber.d("Network lost")
                 onPhysicalNetworkLostChanged(true)
             },
-            onLinkPropertiesChanged = onLinkPropertiesChanged,
+            onLinkPropertiesChanged = { lp ->
+                onLinkPropertiesChanged(lp)
+                scheduleIpv6Recheck()
+            },
             onNetworkActiveChanged = onNetworkActiveChanged
         )
     }
@@ -124,6 +141,7 @@ class VpnConnectionSupervisor(
 
         connectionProbeJob = scope.launch {
             var consecutiveVpnStalls = 0
+            val dataPath = TunDataPathMonitor()
             while (isRunningProvider()) {
                 delay(CONNECTION_PROBE_INTERVAL_MS)
                 if (!isRunningProvider()) break
@@ -140,6 +158,15 @@ class VpnConnectionSupervisor(
                     ConnectionStatus.HEALTHY -> {
                         consecutiveVpnStalls = 0
                         onPhysicalNetworkLostChanged(false)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { recheckIpv6() }.onFailure { Timber.w(it, "IPv6 recheck failed") }
+                        }
+                        val stats = tunStatsProvider()
+                        if (dataPath.isStalled(TunDataPathMonitor.parse(stats))) {
+                            Timber.w("TUN data path stalled (apps send, no replies): $stats - restarting VPN session")
+                            dataPath.reset()
+                            onRequestRestart()
+                        }
                     }
                     ConnectionStatus.VPN_TUNNEL_STALLED -> {
                         onPhysicalNetworkLostChanged(false)

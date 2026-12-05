@@ -200,7 +200,9 @@ class AdBlockVpnService : VpnService() {
                     Timber.w(e, "Failed to set underlying network")
                 }
             },
-            onRequestRestart = { requestRestart(this@AdBlockVpnService) }
+            onRequestRestart = { requestRestart(this@AdBlockVpnService) },
+            tunStatsProvider = { runCatching { tunnel.Tunnel.getTunStats() }.getOrNull() },
+            recheckIpv6 = { goTunnelAdapter.recheckUnderlayIpv6 { socket -> protect(socket) } },
         )
         session = VpnSessionController(
             scope = serviceScope,
