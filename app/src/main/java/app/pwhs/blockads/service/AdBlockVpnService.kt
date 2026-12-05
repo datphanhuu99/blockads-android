@@ -182,8 +182,9 @@ class AdBlockVpnService : VpnService() {
                 }
             },
             onPhysicalNetworkLostChanged = { lost -> session.onPhysicalNetworkLostChanged(lost) },
-            onNetworkActiveChanged = { _ ->
+            onNetworkActiveChanged = { network ->
                 goTunnelAdapter.refreshTailscaleInterfaces()
+                goTunnelAdapter.onDefaultNetworkMaybeChanged(network)
                 try {
                     // Always set underlying networks to null so Android OS dynamically uses the
                     // system default network (Wi-Fi, Cellular, etc.). Passing an explicit single-network

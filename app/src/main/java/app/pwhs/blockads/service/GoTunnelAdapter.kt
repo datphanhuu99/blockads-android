@@ -115,6 +115,26 @@ class GoTunnelAdapter(
 
     fun setUseTcpStack(enabled: Boolean) = engine.setUseTcpStack(enabled)
 
+    @Volatile private var lastDefaultNetwork: android.net.Network? = null
+
+    /**
+     * UDP relays (QUIC of Facebook/Instagram…) hold protected sockets bound to the network they
+     * were opened on. After a Wi-Fi↔4G switch those sockets silently drop everything, so the app
+     * hangs until its QUIC idle timeout. Close them when the default network really changed so
+     * apps reconnect immediately. Not on plain screen-on: that would drop live calls.
+     */
+    fun onDefaultNetworkMaybeChanged(network: android.net.Network?) {
+        if (network == null || network == lastDefaultNetwork) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val caps = cm.getNetworkCapabilities(network) ?: return
+        if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return
+        val first = lastDefaultNetwork == null
+        lastDefaultNetwork = network
+        if (first) return
+        val closed = runCatching { engine.resetUDPRelays() }.getOrDefault(0L)
+        Timber.d("Default network -> $network, closed $closed UDP relays")
+    }
+
     private fun setupDomainChecker() {
         engine.setDomainChecker(object : DomainChecker {
             override fun isBlocked(domain: String): Boolean = filterRepo.isBlocked(domain)
