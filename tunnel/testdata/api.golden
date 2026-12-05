@@ -151,6 +151,7 @@ type FirewallChecker interface
 type GeoIPDatabase = internal/geoip.Database
 	method GeoIPDatabase.Lookup(ip net.IP) string
 	method GeoIPDatabase.RecordCount() int
+func GetTunStats() string
 var LoadBloomFilter func(path string) (*internal/bloom.BloomFilter, error)
 var LoadMmapTrie func(path string) (*internal/trie.MmapTrie, error)
 const LocalAssetHost untyped string = "local.pwhs.app"
@@ -227,6 +228,7 @@ type QuanXMatcher = internal/config.Matcher
 	method QuanXMatcher.Rules() []internal/config.Rule
 	method QuanXMatcher.RulesCount() int
 	method QuanXMatcher.SetGeoIPLookup(fn func(net.IP) string)
+func RedirectStderr(path string) string
 type RemoteFilterSubscription struct
 	field RemoteFilterSubscription.URL string
 	field RemoteFilterSubscription.Tag string

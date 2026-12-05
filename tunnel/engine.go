@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/nqmgaming/blockads-tunnel/internal/proxy"
@@ -440,7 +441,7 @@ func (e *Engine) isDoHDomain(domain string) bool {
 
 // logf logs a message (will appear in Android logcat via stderr).
 func logf(format string, args ...interface{}) {
-	msg := fmt.Sprintf("[BlockAds/Go] "+format, args...)
+	msg := time.Now().Format("01-02 15:04:05.000 ") + fmt.Sprintf("[BlockAds/Go] "+format, args...)
 	fmt.Fprintln(os.Stderr, msg)
 }
 

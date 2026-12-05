@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -44,7 +45,13 @@ func newBufferedTun(tun *os.File) *bufferedTun {
 
 // Read passes through to the TUN so gVisor dispatches inbound packets
 // directly (no queue).
-func (b *bufferedTun) Read(p []byte) (int, error) { return b.tun.Read(p) }
+func (b *bufferedTun) Read(p []byte) (int, error) {
+	n, err := b.tun.Read(p)
+	if n > 0 {
+		tunRxPackets.Add(1)
+	}
+	return n, err
+}
 
 // Write never blocks: copy + enqueue, drop on overflow.
 func (b *bufferedTun) Write(p []byte) (int, error) {
@@ -54,6 +61,7 @@ func (b *bufferedTun) Write(p []byte) (int, error) {
 	case b.out <- pkt:
 	default:
 		// queue full — drop; TCP will retransmit.
+		tunTxDropped.Add(1)
 	}
 	return len(p), nil
 }
@@ -65,9 +73,21 @@ func (b *bufferedTun) drain() {
 		select {
 		case pkt := <-b.out:
 			if _, err := b.tun.Write(pkt); err != nil {
-				logf("StartFull: TUN drain write error, stopping writer: %v", err)
-				return
+				// Only a closed TUN is fatal. Returning on a transient error
+				// (ENOBUFS under memory pressure, EAGAIN, ...) used to kill the
+				// only writer: the engine kept reading and reporting "running"
+				// while no reply ever reached an app — the network was dead
+				// until the tunnel was restarted. Drop this packet instead.
+				if errors.Is(err, os.ErrClosed) {
+					logf("StartFull: TUN closed, stopping writer: %v", err)
+					return
+				}
+				if c := tunWriteErrors.Add(1); c <= 20 || c%1000 == 0 {
+					logf("StartFull: TUN write error #%d (packet dropped): %v", c, err)
+				}
+				continue
 			}
+			tunTxPackets.Add(1)
 		case <-b.stop:
 			return
 		}
@@ -324,9 +344,20 @@ func newFullPassthroughTcpHandler(engine *Engine, uidr UIDResolver, protectFn fu
 		if engine.IsFilteringEnabled() && engine.blockWebRTC.Load() && (flow.serverPort == 3478 || flow.serverPort == 5349) {
 			return
 		}
+		// Gate -1.8: the app decided IPv6 does not work on this network (preferred=ipv4).
+		// The stack already completed the handshake with the client, so dialing would leave
+		// the app waiting for flowDialTimeout before it falls back. Close now instead.
+		if isPublicIPv6(flow.serverIP) && engine.getPreferredIPType() == "ipv4" {
+			return
+		}
 		engine.logConnection(flow, ProtocolTCP)
 		relayDirectFromFlow(conn, flow, engine, protectFn)
 	}
+}
+
+// isPublicIPv6 reports a non-IPv4, non-local IPv6 destination.
+func isPublicIPv6(ip net.IP) bool {
+	return ip != nil && ip.To4() == nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsPrivate()
 }
 
 // isStunPort returns true if the port is commonly used for WebRTC STUN discovery
