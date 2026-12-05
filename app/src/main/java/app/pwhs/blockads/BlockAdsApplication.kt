@@ -34,7 +34,11 @@ class BlockAdsApplication : Application() {
         if (BuildConfig.DEBUG) {
             Timber.plant(DebugTree())
         }
-        
+
+        // The browser runs in ":browser" so a heavy WebView can't get the VPN process killed.
+        // It only needs Koin; VPN/scheduler/log-file setup belongs to the main process alone.
+        if (isBrowserProcess()) return
+
         // Plant File logging tree for all builds to allow log export
         Timber.plant(FileLoggingTree(this))
         redirectGoStderr()
@@ -74,6 +78,17 @@ class BlockAdsApplication : Application() {
         app.pwhs.blockads.service.TrustedNetworkManager(this, appPreferences).start()
     }
 
+    private fun isBrowserProcess(): Boolean {
+        val name = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            getProcessName()
+        } else {
+            runCatching {
+                java.io.File("/proc/self/cmdline").readText().trimEnd('\u0000')
+            }.getOrDefault("")
+        }
+        return name.endsWith(BROWSER_PROCESS_SUFFIX)
+    }
+
     /** Go engine logs only go to stderr, which Android discards — keep them in a file. */
     private fun redirectGoStderr() {
         runCatching {
@@ -85,5 +100,9 @@ class BlockAdsApplication : Application() {
             val err = tunnel.Tunnel.redirectStderr(file.absolutePath)
             if (err.isNotEmpty()) Timber.w("Go stderr redirect failed: $err")
         }.onFailure { Timber.w(it, "Go stderr redirect failed") }
+    }
+
+    companion object {
+        const val BROWSER_PROCESS_SUFFIX = ":browser"
     }
 }

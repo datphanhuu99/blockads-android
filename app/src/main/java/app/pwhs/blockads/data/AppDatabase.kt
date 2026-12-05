@@ -266,6 +266,8 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     .addMigrations(*ALL_MIGRATIONS)
                     .fallbackToDestructiveMigration(false)
+                    // The browser (":browser" process) writes element rules; keep Flows in sync.
+                    .enableMultiInstanceInvalidation()
                     .build()
                 INSTANCE = instance
                 instance
