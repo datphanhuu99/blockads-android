@@ -60,7 +60,9 @@ fun BrowserWebView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                // No forced LAYER_TYPE_HARDWARE: wrapping WebView in its own layer stops it
+                // repainting video frames (audio kept playing while the picture and the
+                // player clock froze until the user touched the page).
 
                 settings.apply {
                     javaScriptEnabled = true
@@ -353,6 +355,7 @@ fun BrowserWebView(
                                     } catch (e) {}
                                 }
                                 window.__blockads_report_video = reportVideo;
+                                var pauseReportTimer = null;
                                 function scheduleReport(delay) {
                                     if (pauseReportTimer) {
                                         clearTimeout(pauseReportTimer);
