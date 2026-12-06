@@ -96,4 +96,8 @@
     <string name="browser_private_mode_title">Chế độ riêng tư</string>
     <string name="browser_private_mode_on">Đóng trình duyệt sẽ xoá cookie và lịch sử</string>
     <string name="browser_private_mode_off">Giữ đăng nhập, lưu lịch sử</string>
+    <string name="browser_sleep_timer_title">Hẹn giờ tắt</string>
+    <string name="browser_sleep_timer_off">Tắt — chạm để chọn 15/30/45/60 phút hoặc hết video</string>
+    <string name="browser_sleep_end_of_video">Hết video</string>
+    <string name="browser_sleep_minutes_left">Còn %1$d phút</string>
 </resources>

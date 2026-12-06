@@ -32,6 +32,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -173,10 +174,25 @@ fun BrowserScreen(
         if (!uiState.isLoading) isRefreshing = false
     }
 
+    val sleepState by app.pwhs.blockads.ui.browser.media.SleepTimer.state.collectAsState()
+    // Refresh the "N min left" label once a minute while the menu could show it.
+    var sleepTick by remember { mutableStateOf(0) }
+    LaunchedEffect(sleepState) {
+        while (sleepState.mode is app.pwhs.blockads.ui.browser.media.SleepTimer.Mode.Minutes) {
+            kotlinx.coroutines.delay(30_000L)
+            sleepTick++
+        }
+    }
+    val sleepLabel = remember(sleepState, sleepTick) {
+        app.pwhs.blockads.ui.browser.media.SleepTimer.label(context, sleepState)
+    }
+    val stopAfterVideo = sleepState.mode == app.pwhs.blockads.ui.browser.media.SleepTimer.Mode.EndOfVideo
+
     // The page's window is reset on every full load, so re-send the autoplay flag each time.
-    LaunchedEffect(webViewInstance, uiState.autoplayNext, uiState.isLoading) {
+    // "Stop at end of video" sleep timer overrides autoplay-next.
+    LaunchedEffect(webViewInstance, uiState.autoplayNext, stopAfterVideo, uiState.isLoading) {
         webViewInstance?.evaluateJavascript(
-            "window.__blockads_autoplay_next = ${uiState.autoplayNext};", null
+            "window.__blockads_autoplay_next = ${uiState.autoplayNext && !stopAfterVideo};", null
         )
     }
 
@@ -422,6 +438,8 @@ fun BrowserScreen(
         isAutoplayNext = uiState.autoplayNext,
         onTogglePrivateMode = { viewModel.processIntent(BrowserUiIntent.TogglePrivateMode) },
         onToggleAutoplayNext = { viewModel.processIntent(BrowserUiIntent.ToggleAutoplayNext) },
+        sleepTimerLabel = sleepLabel,
+        onCycleSleepTimer = { app.pwhs.blockads.ui.browser.media.SleepTimer.cycle(context) },
         ruleVersion = uiState.ruleVersion,
         ruleDomainsCount = uiState.ruleDomainsCount,
         isCheckingRuleUpdates = uiState.isCheckingRuleUpdates,

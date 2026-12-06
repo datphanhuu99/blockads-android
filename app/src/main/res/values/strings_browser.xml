@@ -96,4 +96,8 @@
     <string name="browser_private_mode_title">Private mode</string>
     <string name="browser_private_mode_on">Cookies and history are cleared when you close the browser</string>
     <string name="browser_private_mode_off">Stay signed in, keep history</string>
+    <string name="browser_sleep_timer_title">Sleep timer</string>
+    <string name="browser_sleep_timer_off">Off — tap to set 15/30/45/60 min or end of video</string>
+    <string name="browser_sleep_end_of_video">End of video</string>
+    <string name="browser_sleep_minutes_left">%1$d min left</string>
 </resources>

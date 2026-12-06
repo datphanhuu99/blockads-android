@@ -43,6 +43,8 @@ class BrowserMediaService : Service() {
         const val ACTION_NEXT = "app.pwhs.blockads.media.NEXT"
         const val ACTION_PREV = "app.pwhs.blockads.media.PREV"
         const val ACTION_STOP = "app.pwhs.blockads.media.STOP"
+        const val ACTION_REFRESH = "app.pwhs.blockads.media.REFRESH"
+        const val ACTION_SLEEP_CYCLE = "app.pwhs.blockads.media.SLEEP_CYCLE"
 
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_ARTIST = "extra_artist"
@@ -114,6 +116,8 @@ class BrowserMediaService : Service() {
             ACTION_NEXT -> handleNext()
             ACTION_PREV -> handlePrev()
             ACTION_STOP -> handleStop()
+            ACTION_REFRESH -> if (currentTitle.isNotBlank()) showNotification()
+            ACTION_SLEEP_CYCLE -> SleepTimer.cycle(this)
             ACTION_UPDATE_STATE -> {
                 val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
                 val artist = intent.getStringExtra(EXTRA_ARTIST).orEmpty()
@@ -282,8 +286,26 @@ class BrowserMediaService : Service() {
         mediaSession?.setMetadata(metadataBuilder.build())
     }
 
+    private val sleepTickRunnable = Runnable { showNotification() }
+
     private fun showNotification() {
         val sessionToken = mediaSession?.sessionToken ?: return
+        val sleepState = SleepTimer.state.value
+        val sleepLabel = SleepTimer.label(this, sleepState)
+        handler.removeCallbacks(sleepTickRunnable)
+        if (sleepState.mode is SleepTimer.Mode.Minutes) {
+            // Re-render on the next minute boundary so "còn N phút" stays current.
+            val rem = sleepState.remainingMs()
+            handler.postDelayed(sleepTickRunnable, (rem % 60_000L).let { if (it < 1_000L) 60_000L else it })
+        }
+        val sleepIntent = PendingIntent.getService(
+            this,
+            5,
+            Intent(this, BrowserMediaService::class.java).apply { action = ACTION_SLEEP_CYCLE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val sleepIcon = android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_sleep_timer)
+        val sleepTitle = sleepLabel ?: getString(R.string.browser_sleep_timer_title)
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -353,6 +375,7 @@ class BrowserMediaService : Service() {
             .setSmallIcon(R.drawable.ic_browser)
             .setContentTitle(currentTitle)
             .setContentText(currentArtist)
+            .apply { sleepLabel?.let { setSubText("⏱ $it") } }
             .setContentIntent(openIntent)
             .setDeleteIntent(stopIntent)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -365,6 +388,7 @@ class BrowserMediaService : Service() {
             .addAction(Notification.Action.Builder(prevIcon, "Previous", prevIntent).build())
             .addAction(Notification.Action.Builder(playPauseIconObj, playPauseTitle, playPauseIntent).build())
             .addAction(Notification.Action.Builder(nextIcon, "Next", nextIntent).build())
+            .addAction(Notification.Action.Builder(sleepIcon, sleepTitle, sleepIntent).build())
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -397,6 +421,7 @@ class BrowserMediaService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         serviceScope.cancel()
+        handler.removeCallbacks(sleepTickRunnable)
         currentArtworkBitmap = null
         currentArtworkUrl = ""
         wakeLockReleaseRunnable?.let { handler.removeCallbacks(it) }

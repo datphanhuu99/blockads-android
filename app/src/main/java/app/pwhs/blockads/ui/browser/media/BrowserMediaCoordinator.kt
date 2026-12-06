@@ -68,6 +68,7 @@ object BrowserMediaCoordinator {
         isPlaying = playing
         positionMs = posMs
         durationMs = durMs
+        SleepTimer.onMediaState(currentTitle, playing, posMs, durMs)
 
         val shouldNotify = (playing && !isServiceActive) ||
                 playingChanged ||

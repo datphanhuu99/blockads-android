@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,6 +59,7 @@ fun BrowserBentoMenuSheet(
     isAutoPipEnabled: Boolean = true,
     isPrivateMode: Boolean = false,
     isAutoplayNext: Boolean = true,
+    sleepTimerLabel: String? = null,
     ruleVersion: Long,
     ruleDomainsCount: Int,
     isCheckingRuleUpdates: Boolean,
@@ -68,6 +70,7 @@ fun BrowserBentoMenuSheet(
     onToggleAutoPip: () -> Unit = {},
     onTogglePrivateMode: () -> Unit = {},
     onToggleAutoplayNext: () -> Unit = {},
+    onCycleSleepTimer: () -> Unit = {},
     onEnterPip: () -> Unit,
     onClearData: () -> Unit,
     onOpenExternal: () -> Unit,
@@ -191,6 +194,17 @@ fun BrowserBentoMenuSheet(
                 checked = isAutoplayNext,
                 onCheckedChange = { onToggleAutoplayNext() },
                 activeColor = Color(0xFFF97316),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Sleep timer: tap cycles Off → 15/30/45/60 min → end of video → Off
+            BentoToggleCard(
+                title = stringResource(R.string.browser_sleep_timer_title),
+                subtitle = sleepTimerLabel ?: stringResource(R.string.browser_sleep_timer_off),
+                icon = Icons.Default.Bedtime,
+                checked = sleepTimerLabel != null,
+                onCheckedChange = { onCycleSleepTimer() },
+                activeColor = Color(0xFF8B5CF6),
                 modifier = Modifier.fillMaxWidth()
             )
 
