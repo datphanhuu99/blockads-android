@@ -120,10 +120,11 @@ class NetworkMonitor(
     fun stopMonitoring() {
         if (!isRegistered) return
 
+        // Luôn gỡ receiver và đặt lại cờ, kể cả khi unregisterNetworkCallback ném lỗi (tránh rò receiver).
+        isRegistered = false
+        runCatching { appContext.unregisterReceiver(wakeReceiver) }
         try {
             connectivityManager.unregisterNetworkCallback(networkCallback)
-            isRegistered = false
-            runCatching { appContext.unregisterReceiver(wakeReceiver) }
             Timber.d("Network monitoring stopped")
         } catch (e: Exception) {
             Timber.d("Failed to unregister network callback: $e")
