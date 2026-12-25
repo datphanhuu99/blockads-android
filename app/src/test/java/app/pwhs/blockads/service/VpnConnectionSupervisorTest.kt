@@ -6,6 +6,7 @@ import app.pwhs.blockads.data.datastore.AppPreferences
 import app.pwhs.blockads.service.vpn.VpnConnectionSupervisor
 import app.pwhs.blockads.utils.BatteryMonitor
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
@@ -51,6 +52,12 @@ class VpnConnectionSupervisorTest {
         every { autoReconnect } answers { flowOf(this@VpnConnectionSupervisorTest.autoReconnect) }
         every { vpnEnabled } answers { flowOf(vpnWasEnabled) }
     }
+    private val screen = object : app.pwhs.blockads.service.vpn.ScreenState {
+        override val isOn = kotlinx.coroutines.flow.MutableStateFlow(true)
+        override val wakeEvents = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        override fun start() {}
+        override fun stop() {}
+    }
     private val battery: BatteryMonitor = mockk(relaxed = true)
 
     @After
@@ -77,6 +84,7 @@ class VpnConnectionSupervisorTest {
         onPhysicalNetworkLostChanged = { physicalLost += it },
         onNetworkActiveChanged = {},
         onRequestRestart = { restarts++ },
+        screen = screen,
     )
 
     @Test
@@ -196,11 +204,12 @@ class VpnConnectionSupervisorTest {
 
         advanceTimeBy(60_001)
         assertEquals(3, statsRefreshes)
-        assertEquals(2, notificationUpdates)
+        assertEquals(3, notificationUpdates)
 
-        interactive = false
+        screen.isOn.value = false
         advanceTimeBy(60_000)
-        assertEquals(2, notificationUpdates)
+        assertEquals(3, notificationUpdates)
+        assertEquals(3, statsRefreshes)
 
         advanceTimeBy(180_000)
         verify(exactly = 1) { battery.logBatteryStatus() }
@@ -223,5 +232,27 @@ class VpnConnectionSupervisorTest {
 
         assertEquals(0, restarts)
         assertFalse(physicalLost.isNotEmpty())
+    }
+
+    @Test
+    fun `screen off stretches probes then screen on resumes refresh and probing`() = runTest {
+        stubProbe(*Array(20) { ConnectionStatus.HEALTHY })
+        running = true
+        screen.isOn.value = false
+        val s = supervisor()
+        s.startPeriodicMonitoring()
+        advanceTimeBy(60_001)
+        assertEquals(0, statsRefreshes)
+        coVerify(exactly = 1) { anyConstructed<ConnectionQualityProbe>().runDiagnosis() }
+        advanceTimeBy(5 * 60_000)
+        coVerify(exactly = 2) { anyConstructed<ConnectionQualityProbe>().runDiagnosis() }
+        advanceTimeBy(14 * 60_000)
+        coVerify(exactly = 2) { anyConstructed<ConnectionQualityProbe>().runDiagnosis() }
+        assertEquals(0, statsRefreshes)
+
+        screen.isOn.value = true
+        screen.wakeEvents.tryEmit(Unit)
+        advanceTimeBy(1)
+        assertEquals(1, statsRefreshes)
     }
 }

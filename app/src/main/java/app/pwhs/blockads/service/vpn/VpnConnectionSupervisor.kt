@@ -15,12 +15,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeoutOrNull
-import android.content.BroadcastReceiver
-import android.content.Intent
-import android.content.IntentFilter
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -44,6 +40,7 @@ class VpnConnectionSupervisor(
     private val onRequestRestart: () -> Unit,
     private val tunStatsProvider: () -> String? = { null },
     private val recheckIpv6: () -> Unit = {},
+    private val screen: ScreenState = AndroidScreenState(context),
 ) : VpnNetworkWatch {
     private var ipv6RecheckJob: kotlinx.coroutines.Job? = null
 
@@ -74,31 +71,8 @@ class VpnConnectionSupervisor(
     private var connectionQualityProbe: ConnectionQualityProbe? = null
     private var connectionProbeJob: Job? = null
 
-    // Trạng thái màn hình: màn tắt thì dừng cập nhật thông báo/thống kê và giãn probe (BA-14).
-    private val screenOn = MutableStateFlow(true)
-    private val screenOnEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    private var screenReceiver: BroadcastReceiver? = null
-
-    private fun registerScreenReceiver() {
-        if (screenReceiver != null) return
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        screenOn.value = pm?.isInteractive != false
-        val r = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                when (i.action) {
-                    Intent.ACTION_SCREEN_ON -> { screenOn.value = true; screenOnEvents.tryEmit(Unit) }
-                    Intent.ACTION_SCREEN_OFF -> screenOn.value = false
-                }
-            }
-        }
-        val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) }
-        runCatching { context.applicationContext.registerReceiver(r, f) }.onSuccess { screenReceiver = r }
-    }
-
-    private fun unregisterScreenReceiver() {
-        screenReceiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
-        screenReceiver = null
-    }
+    private val screenOn get() = screen.isOn
+    private val screenOnEvents get() = screen.wakeEvents
 
     fun initializeNetworkMonitor() {
         networkMonitor = NetworkMonitor(
@@ -156,7 +130,7 @@ class VpnConnectionSupervisor(
     }
 
     override fun startPeriodicMonitoring() {
-        registerScreenReceiver()
+        screen.start()
         startBatteryMonitoring()
         startNotificationUpdates()
         startConnectionProbing()
@@ -166,7 +140,7 @@ class VpnConnectionSupervisor(
         stopBatteryMonitoring()
         stopNotificationUpdates()
         stopConnectionProbing()
-        unregisterScreenReceiver()
+        screen.stop()
         ipv6RecheckJob?.cancel()
         ipv6RecheckJob = null
     }
@@ -182,7 +156,11 @@ class VpnConnectionSupervisor(
             while (isRunningProvider()) {
                 // Màn tắt: giãn 60s -> 5 -> 15 phút; màn bật lại thì probe sớm và dày lại.
                 val wait = ProbeSchedule.nextDelayMs(screenOn.value, healthyStreak)
-                if (withTimeoutOrNull(wait) { screenOnEvents.first() } != null) healthyStreak = 0
+                val sleeper = launch { delay(wait) }
+                val waker = launch { screenOnEvents.first(); sleeper.cancel() }
+                sleeper.join()
+                waker.cancel()
+                if (sleeper.isCancelled && isActive) healthyStreak = 0
                 if (!isRunningProvider()) break
 
                 val probe = connectionQualityProbe ?: break
