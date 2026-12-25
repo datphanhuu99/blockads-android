@@ -34,6 +34,8 @@ class FilterUpdateWorker(
     }
 
     override suspend fun doWork(): Result {
+        Timber.tag("BA16").i("filter update START attempt=%d", runAttemptCount)
+        val t0 = System.currentTimeMillis()
         return try {
             val wifiOnly = appPreferences.autoUpdateWifiOnly.first()
             if (wifiOnly) {
@@ -87,6 +89,7 @@ class FilterUpdateWorker(
 
             // Always reload engine in case any filters updated their binaries
             filterListRepository.loadAllEnabledFilters()
+            Timber.tag("BA16").i("filter update END ok=%b rules=%d in %dms", isAnySuccess, totalCount, System.currentTimeMillis() - t0)
 
             if (isAnySuccess) {
                 // Show notification based on preference

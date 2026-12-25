@@ -482,6 +482,7 @@ class GoTunnelAdapter(
     }
 
     fun updateTries() {
+        Timber.tag("BA16").i("reload tries: ad=%s", filterRepo.getAdTriePath())
         engine.setTries(filterRepo.getAdTriePath(), filterRepo.getSecurityTriePath(), filterRepo.getAdBloomPath(), filterRepo.getSecurityBloomPath())
     }
 

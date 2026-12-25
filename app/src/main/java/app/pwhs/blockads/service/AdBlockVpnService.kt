@@ -183,6 +183,7 @@ class AdBlockVpnService : VpnService() {
             },
             onPhysicalNetworkLostChanged = { lost -> session.onPhysicalNetworkLostChanged(lost) },
             onNetworkActiveChanged = { network ->
+                Timber.tag("BA16").i("rebind: active=%s", network)
                 goTunnelAdapter.refreshTailscaleInterfaces()
                 goTunnelAdapter.onDefaultNetworkMaybeChanged(network)
                 try {

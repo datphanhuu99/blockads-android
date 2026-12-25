@@ -45,20 +45,20 @@ class NetworkMonitor(
                 else -> false
             }
             if (!woke) return
-            Timber.d("Device woke (${intent.action}) - refreshing network binding")
+            Timber.tag("BA16").i("device woke (%s) rebind", intent.action)
             onNetworkActiveChanged?.invoke(connectivityManager.activeNetwork)
         }
     }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            Timber.d("Network available: $network")
+            Timber.tag("BA16").i("network available: %s", network)
             onNetworkActiveChanged?.invoke(network)
             onNetworkAvailable()
         }
 
         override fun onLost(network: Network) {
-            Timber.d("Network lost: $network")
+            Timber.tag("BA16").i("network lost: %s active=%s", network, connectivityManager.activeNetwork)
             onNetworkActiveChanged?.invoke(connectivityManager.activeNetwork)
             onNetworkLost()
         }

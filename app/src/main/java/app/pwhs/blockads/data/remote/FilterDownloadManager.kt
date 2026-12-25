@@ -141,10 +141,17 @@ class FilterDownloadManager(
                         else -> null
                     }
                     targetFile?.let { out ->
+                        // BA-16: ghi ra file tạm rồi rename. Ghi đè tại chỗ (truncate) file .trie/.bloom
+                        // đang được engine Go mmap sẽ gây SIGBUS làm sập tiến trình VPN.
+                        val tmp = File(out.parent, "${out.name}.tmp")
                         zip.getInputStream(entry).use { input ->
-                            FileOutputStream(out).use { output ->
+                            FileOutputStream(tmp).use { output ->
                                 input.copyTo(output)
                             }
+                        }
+                        if (!tmp.renameTo(out)) {
+                            tmp.delete()
+                            throw java.io.IOException("rename ${tmp.name} -> ${out.name} failed")
                         }
                     }
                 }
