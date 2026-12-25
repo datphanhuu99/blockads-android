@@ -185,6 +185,7 @@ class BrowserMediaService : Service() {
         updateWakeLock(forceRelease = true)
         currentArtworkBitmap = null
         currentArtworkUrl = ""
+        BrowserMediaCoordinator.onServiceStopped(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {

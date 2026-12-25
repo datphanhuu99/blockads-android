@@ -101,6 +101,14 @@ object BrowserMediaCoordinator {
         }
     }
 
+    val serviceActive: Boolean get() = isServiceActive
+
+    /** Service đã dừng (nút Stop/xoá thông báo): đồng bộ cờ và huỷ hẹn giờ tắt đang chờ. */
+    fun onServiceStopped(context: Context) {
+        isServiceActive = false
+        SleepTimer.cancel(context)
+    }
+
     fun stopMedia(context: Context) {
         isPlaying = false
         currentTitle = ""
@@ -109,6 +117,7 @@ object BrowserMediaCoordinator {
         positionMs = 0L
         durationMs = 0L
         isServiceActive = false
+        SleepTimer.cancel(context)
         val intent = Intent(context, BrowserMediaService::class.java).apply {
             action = BrowserMediaService.ACTION_STOP
         }

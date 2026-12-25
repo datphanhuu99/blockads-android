@@ -133,6 +133,8 @@ class VpnConnectionSupervisor(
         stopBatteryMonitoring()
         stopNotificationUpdates()
         stopConnectionProbing()
+        ipv6RecheckJob?.cancel()
+        ipv6RecheckJob = null
     }
 
     private fun startConnectionProbing() {

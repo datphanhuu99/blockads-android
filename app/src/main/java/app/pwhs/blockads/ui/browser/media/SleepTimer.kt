@@ -102,6 +102,9 @@ object SleepTimer {
         _state.value = State()
         handler.removeCallbacks(fireRunnable)
         BrowserMediaCoordinator.actionListener?.onPause()
+        // Chỉ nhắn service khi nó còn sống: startService lúc nền sẽ dựng service không foreground
+        // (rồi startForeground bị chặn trên Android 12+) và rò service.
+        if (!BrowserMediaCoordinator.serviceActive) return
         appContext?.let { ctx ->
             runCatching {
                 ctx.startService(
@@ -114,7 +117,7 @@ object SleepTimer {
 
     private fun refreshNotification() {
         val ctx = appContext ?: return
-        if (BrowserMediaCoordinator.currentTitle.isBlank()) return
+        if (BrowserMediaCoordinator.currentTitle.isBlank() || !BrowserMediaCoordinator.serviceActive) return
         runCatching {
             ctx.startService(
                 Intent(ctx, BrowserMediaService::class.java)
