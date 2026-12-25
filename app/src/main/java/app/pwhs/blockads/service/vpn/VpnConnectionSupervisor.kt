@@ -15,6 +15,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -67,6 +73,32 @@ class VpnConnectionSupervisor(
     private var notificationUpdateJob: Job? = null
     private var connectionQualityProbe: ConnectionQualityProbe? = null
     private var connectionProbeJob: Job? = null
+
+    // Trạng thái màn hình: màn tắt thì dừng cập nhật thông báo/thống kê và giãn probe (BA-14).
+    private val screenOn = MutableStateFlow(true)
+    private val screenOnEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private var screenReceiver: BroadcastReceiver? = null
+
+    private fun registerScreenReceiver() {
+        if (screenReceiver != null) return
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        screenOn.value = pm?.isInteractive != false
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                when (i.action) {
+                    Intent.ACTION_SCREEN_ON -> { screenOn.value = true; screenOnEvents.tryEmit(Unit) }
+                    Intent.ACTION_SCREEN_OFF -> screenOn.value = false
+                }
+            }
+        }
+        val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) }
+        runCatching { context.applicationContext.registerReceiver(r, f) }.onSuccess { screenReceiver = r }
+    }
+
+    private fun unregisterScreenReceiver() {
+        screenReceiver?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
+        screenReceiver = null
+    }
 
     fun initializeNetworkMonitor() {
         networkMonitor = NetworkMonitor(
@@ -124,6 +156,7 @@ class VpnConnectionSupervisor(
     }
 
     override fun startPeriodicMonitoring() {
+        registerScreenReceiver()
         startBatteryMonitoring()
         startNotificationUpdates()
         startConnectionProbing()
@@ -133,6 +166,7 @@ class VpnConnectionSupervisor(
         stopBatteryMonitoring()
         stopNotificationUpdates()
         stopConnectionProbing()
+        unregisterScreenReceiver()
         ipv6RecheckJob?.cancel()
         ipv6RecheckJob = null
     }
@@ -143,9 +177,12 @@ class VpnConnectionSupervisor(
 
         connectionProbeJob = scope.launch {
             var consecutiveVpnStalls = 0
+            var healthyStreak = 0
             val dataPath = TunDataPathMonitor()
             while (isRunningProvider()) {
-                delay(CONNECTION_PROBE_INTERVAL_MS)
+                // Màn tắt: giãn 60s -> 5 -> 15 phút; màn bật lại thì probe sớm và dày lại.
+                val wait = ProbeSchedule.nextDelayMs(screenOn.value, healthyStreak)
+                if (withTimeoutOrNull(wait) { screenOnEvents.first() } != null) healthyStreak = 0
                 if (!isRunningProvider()) break
 
                 val probe = connectionQualityProbe ?: break
@@ -155,10 +192,12 @@ class VpnConnectionSupervisor(
                 when (result.status) {
                     ConnectionStatus.NO_PHYSICAL_INTERNET -> {
                         consecutiveVpnStalls = 0
+                        healthyStreak = 0
                         onPhysicalNetworkLostChanged(true)
                     }
                     ConnectionStatus.HEALTHY -> {
                         consecutiveVpnStalls = 0
+                        healthyStreak++
                         onPhysicalNetworkLostChanged(false)
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             runCatching { recheckIpv6() }.onFailure { Timber.w(it, "IPv6 recheck failed") }
@@ -173,6 +212,7 @@ class VpnConnectionSupervisor(
                     ConnectionStatus.VPN_TUNNEL_STALLED -> {
                         onPhysicalNetworkLostChanged(false)
                         consecutiveVpnStalls++
+                        healthyStreak = 0
                         Timber.w("Tunnel engine not running (consecutive failures=$consecutiveVpnStalls)")
                         if (consecutiveVpnStalls >= 2) {
                             Timber.w("Tunnel engine stopped while physical internet is healthy - restarting VPN session")
@@ -216,18 +256,18 @@ class VpnConnectionSupervisor(
     private fun startNotificationUpdates() {
         notificationUpdateJob?.cancel()
         notificationUpdateJob = scope.launch {
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             while (isRunningProvider()) {
                 try {
+                    // Màn tắt: không truy vấn DB/cập nhật thông báo, chờ SCREEN_ON.
+                    if (!screenOn.value) screenOn.first { it }
                     onRefreshStats()
-                    delay(NOTIFICATION_UPDATE_INTERVAL_MS)
-                    if (isRunningProvider() && powerManager?.isInteractive == true) {
-                        onUpdateNotification()
-                    }
+                    if (isRunningProvider() && screenOn.value) onUpdateNotification()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.e(e, "Error updating notification")
-                    break
                 }
+                delay(NOTIFICATION_UPDATE_INTERVAL_MS)
             }
         }
     }

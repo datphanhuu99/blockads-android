@@ -371,7 +371,7 @@ class RootProxyService : Service() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
             while (isActive && _state.value == VpnState.RUNNING) {
-                delay(10_000)
+                delay(30_000)
                 // TODO: Check Go engine health
                 // if (!goEngine.isRunning()) {
                 //     Timber.w("Go engine died — tearing down iptables")
@@ -590,15 +590,19 @@ class RootProxyService : Service() {
         notificationUpdateJob = serviceScope.launch {
             val powerManager = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
             while (isActive && isRunning) {
-                try {
-                    todayBlockedCount = dnsLogDao.getBlockedCountSinceSync(startOfDayMillis())
-                    delay(30_000L)
-                    if (isRunning && powerManager.isInteractive) {
+                // Màn tắt: bỏ truy vấn DB + cập nhật thông báo, kiểm lại sau 5 phút (BA-14).
+                if (powerManager.isInteractive) {
+                    try {
+                        todayBlockedCount = dnsLogDao.getBlockedCountSinceSync(startOfDayMillis())
                         updateNotification()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.e(e, "Error updating notification in RootProxyService")
                     }
-                } catch (e: Exception) {
-                    Timber.e(e, "Error updating notification in RootProxyService")
-                    break
+                    delay(30_000L)
+                } else {
+                    delay(5 * 60_000L)
                 }
             }
         }
