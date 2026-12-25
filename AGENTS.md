@@ -24,3 +24,6 @@ APK ra `_out/blockads/`. Đổi `tunnel/*.go` thì build lại tunnel.
 **Bỏ qua khi đọc**: `build/`, `dist/`, `dev-signing/`, `ISSUES_*.md`, `REPORT-*.md`, `NOTES-*.md`, `fastlane/`, `metadata/`.
 
 **Lệch chuẩn**: fork `pass-with-high-score/blockads-android` (remote `origin`; bản của mình ở `fork`); giữ MVI + giới hạn 500 dòng/file theo `GEMINI.md`, chỉ áp chuẩn chung cho phần thêm.
+
+## Ký APK
+Debug ký bằng `dev-signing/dev.keystore` (gitignored, KHÔNG mất). Worktree/clone mới phải chép file này vào, nếu không Gradle ký bằng Android Debug key → không cài đè được, phải gỡ app (mất dữ liệu). SHA-256 đúng: `f7abdbd0…7a22e8`.
